@@ -1,0 +1,14 @@
+@import "tailwindcss";
+
+/* TrustLedger X design tokens. System font stack (no external font requests);
+   tabular figures everywhere money is shown; monospace for hashes. */
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+@layer base {
+  html { -webkit-font-smoothing: antialiased; color-scheme: light; }
+  body { background: #f5f6f8; color: #0f172a; font-family: var(--font-sans); }
+  :focus-visible { outline: 2px solid #0f766e; outline-offset: 2px; }
+}

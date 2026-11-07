@@ -1,0 +1,50 @@
+# Build outputs
+build/
+build-*/
+backend/build/
+backend/build-release/
+frontend/dist/
+*.o
+*.a
+*.dylib
+*.so
+*.tsbuildinfo
+
+# Dependencies
+node_modules/
+
+# Runtime data: databases, keys, credentials, devices, witnesses, sandboxes
+backend/data/
+data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+*.key
+*.pem
+*.p12
+demo-credentials.txt
+
+# Environment and local configuration
+.env
+.env.*
+!.env.example
+.claude/
+.vscode/
+.idea/
+
+# Local-only material that must never be committed here
+docs/research/
+
+# OS / editor noise
+.DS_Store
+*.swp
+*~
+
+# Python
+__pycache__/
+.venv/
+venv/
+
+# Submission archives
+*-submission.zip

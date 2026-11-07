@@ -1,0 +1,5 @@
+   1 /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__functional/hash.h:165:41: runtime error: left shift of 1684370019 by 3 places cannot be represented in type 'uint32_t' (aka 'unsigned int')
+   1 /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__random/mersenne_twister_engine.h:294:17: runtime error: left shift of 10309790367961797962 by 17 places cannot be represented in type 'result_type' (aka 'unsigned long long')
+   1 /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__random/mersenne_twister_engine.h:294:17: runtime error: left shift of 18326736236009444682 by 37 places cannot be represented in type 'result_type' (aka 'unsigned long long')
+   1 backend/src/tlx/core/Clock.cpp:30:36: runtime error: unsigned integer overflow: 10 + 4294967293 cannot be represented in type 'unsigned int'
+   1 backend/src/tlx/core/Money.cpp:181:47: runtime error: unsigned integer overflow: 0 - 18446744073709551613 cannot be represented in type 'unsigned long long'

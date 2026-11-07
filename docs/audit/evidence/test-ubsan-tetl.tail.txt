@@ -1,0 +1,3 @@
+== search pagination and maximum amount
+
+144 passed, 3 failed

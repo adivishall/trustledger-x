@@ -1,0 +1,20 @@
+TrustLedger X — Independent Evidence Verification Report
+=========================================================
+Result:            VERIFIED
+Transaction:       TXN-e58d3a8b63eb26a3
+Digest:            4957dd0193d9dfb81cd44e82a5b1c9ed6be69b6b532e82f950ec4b0777db6b21
+Checkpoint size:   145
+
+  [PASS] structure — Schema tlx-evidence/1 with all required sections.
+  [PASS] manifest — All section hashes match.
+  [PASS] organization_signature — Manifest signed by organization key 331678559e0754ca.
+  [PASS] transaction_digest — SHA-256(canonical form) matches the stated digest.
+  [PASS] approval_signatures — 0 approval record(s) carry valid Ed25519 signatures.
+  [PASS] approval_quorum — 0 distinct approver(s) signed the exact digest; 0 required.
+  [PASS] chain_events — 2 chain event(s) re-hashed and linked correctly.
+  [PASS] ledger_execution — Completion event commits to this digest and exactly these journal legs.
+  [PASS] merkle_inclusion — Every event is included in the checkpoint's Merkle root (size 145).
+  [PASS] checkpoint_signature — Checkpoint signed by witness 'witness-1' (key 218c6d37993071c0).
+
+This report states what the package PROVES cryptographically. It does not assess whether the
+underlying business activity was legitimate.

@@ -1,0 +1,292 @@
+{
+ "account_detail_keys": [
+  "balance",
+  "createdAt",
+  "currency",
+  "dailyDebitLimit",
+  "holderName",
+  "id",
+  "journalBalance",
+  "kind",
+  "lines",
+  "perTransactionLimit",
+  "reconciled",
+  "status",
+  "transactions"
+ ],
+ "credit_small": [
+  201,
+  "completed"
+ ],
+ "T1_idempotency_race": {
+  "statuses": [
+   200,
+   201
+  ],
+  "distinct_txn_ids": 1,
+  "replayed_count": 19,
+  "balance_b_minor": 1000
+ },
+ "T1_same_key_different_body": [
+  409,
+  "conflict"
+ ],
+ "T2_double_spend": {
+  "states": [
+   "completed",
+   "failed",
+   "failed",
+   "failed",
+   "failed",
+   "failed",
+   "failed",
+   "failed",
+   "failed",
+   "failed"
+  ],
+  "balance_c": 0,
+  "balance_d": 100000
+ },
+ "T3_created": [
+  201,
+  "pending_approval",
+  2
+ ],
+ "T3_execute_before_quorum": 409,
+ "T3_operator_approve": 403,
+ "T3_auditor_approve": 403,
+ "T3_ap1_approve": 200,
+ "T3_ap1_approve_again": [
+  409,
+  "conflict",
+  "You have already decided on this version of the transaction."
+ ],
+ "T3_after_one": "pending_approval",
+ "T3_ap2_parallel_approves": [
+  [
+   200,
+   null
+  ],
+  [
+   409,
+   "invalid_state_transition"
+  ],
+  [
+   409,
+   "invalid_state_transition"
+  ],
+  [
+   409,
+   "invalid_state_transition"
+  ],
+  [
+   409,
+   "invalid_state_transition"
+  ]
+ ],
+ "T3_after_quorum": {
+  "state": "approved",
+  "approval_rows": 2,
+  "valid": 2
+ },
+ "T3_parallel_execute": {
+  "statuses": [
+   200,
+   409,
+   409,
+   409,
+   409,
+   409,
+   409,
+   409,
+   409,
+   409
+  ],
+  "final_state": "completed",
+  "journal_lines": 2,
+  "a_delta_minor": -6000000
+ },
+ "T4_reject_without_reason": 400,
+ "T4_reject_with_reason": 200,
+ "T4_approve_after_reject": 409,
+ "T4_execute_after_reject": 409,
+ "T4_state": "rejected",
+ "T5_amend": [
+  200,
+  2
+ ],
+ "T5_after_amend_plus_one": {
+  "state": "pending_approval",
+  "valid": 1,
+  "rows": 2
+ },
+ "T5_amend_by_other_user_status": 403,
+ "T5_after_reapproval": "approved",
+ "T6_create_dual_user": 201,
+ "T6_self_approve": [
+  403,
+  "forbidden"
+ ],
+ "T7_refund_too_much": 400,
+ "T7_refund_partial": 201,
+ "T7_reverse_after_partial_refund": [
+  422,
+  "transaction_rejected",
+  "A partially refunded transaction cannot be fully reversed; refund the rest."
+ ],
+ "T7_reverse_twice": [
+  201,
+  "completed",
+  422,
+  "transaction_rejected"
+ ],
+ "T7_original_after_reverse": "reversed",
+ "T7_original_journal_lines": 2,
+ "T8_malformed_json": [
+  400,
+  "malformed_json",
+  "JSON parse error at offset 18: expected object key string"
+ ],
+ "T8_non_object": [
+  400,
+  "validation_failed",
+  "Request body must be a JSON object."
+ ],
+ "T8_amount_sci": [
+  400,
+  "validation_failed",
+  "Amount must be a plain decimal number such as 1250.50."
+ ],
+ "T8_amount_3dp_inr": [
+  400,
+  "validation_failed",
+  "INR supports at most 2 decimal place(s); refusing to round."
+ ],
+ "T8_amount_negative": [
+  400,
+  "validation_failed",
+  "Amount must be greater than zero."
+ ],
+ "T8_amount_zero": [
+  400,
+  "validation_failed",
+  "Amount must be greater than zero."
+ ],
+ "T8_amount_dash_only": [
+  400,
+  "validation_failed",
+  "Amount must be greater than zero."
+ ],
+ "T8_amount_huge": [
+  400,
+  "validation_failed",
+  "Amount is too large."
+ ],
+ "T8_amount_number_not_string": [
+  500,
+  "internal_error",
+  "field must be a string: amount"
+ ],
+ "T8_unknown_type": [
+  400,
+  "validation_failed",
+  "Unsupported transaction type 'teleport'."
+ ],
+ "T8_cross_currency_transfer": [
+  400,
+  "currency_mismatch",
+  "The destination account holds USD but the amount is in INR."
+ ],
+ "T8_self_transfer": [
+  400,
+  "validation_failed",
+  "Source and destination must be different accounts."
+ ],
+ "T8_missing_dest": [
+  400,
+  "validation_failed",
+  "A destination account is required."
+ ],
+ "T8_external_as_source": [
+  400,
+  "validation_failed",
+  "System account 'EXT-INR' cannot be used directly."
+ ],
+ "T8_sqlish_search": 200,
+ "T8_bad_page": [
+  400,
+  "validation_failed",
+  "Query parameter 'page' must be an integer."
+ ],
+ "T8_negative_page_size": [
+  200,
+  null,
+  ""
+ ],
+ "T8_huge_page_size": 200,
+ "T8_bad_date": [
+  400,
+  "validation_failed",
+  "Timestamp has out-of-range fields."
+ ],
+ "T8_account_id_injection": [
+  201,
+  null,
+  ""
+ ],
+ "T8_unknown_route": [
+  404,
+  "not_found",
+  "Unknown endpoint: /api/v2/nope"
+ ],
+ "T8_wrong_method": [
+  405,
+  "method_not_allowed",
+  "Method not allowed for this endpoint."
+ ],
+ "T8_body_5MiB": [
+  -1,
+  null,
+  ""
+ ],
+ "T8_scheduled_in_past": [
+  400,
+  "validation_failed",
+  "scheduledFor must be in the future."
+ ],
+ "T8_freeze": 200,
+ "T8_debit_frozen": [
+  201,
+  null,
+  ""
+ ],
+ "T9_traversal": [
+  [
+   "/../../../../etc/passwd",
+   404,
+   "no-leak"
+  ],
+  [
+   "/%2e%2e/%2e%2e/%2e%2e/etc/passwd",
+   404,
+   "no-leak"
+  ],
+  [
+   "/..%2f..%2f..%2fetc%2fpasswd",
+   404,
+   "no-leak"
+  ],
+  [
+   "/assets/../../backend/data/tlx/demo-credentials.txt",
+   404,
+   "no-leak"
+  ],
+  [
+   "/%2e%2e%2f%2e%2e%2fbackend%2fdata%2ftlx%2fkeys%2forg.key",
+   404,
+   "no-leak"
+  ]
+ ],
+ "T10_reconciliation": "balanced",
+ "T10_integrity_full": "valid"
+}

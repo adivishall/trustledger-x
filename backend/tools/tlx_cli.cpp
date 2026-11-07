@@ -1,0 +1,305 @@
+// ===========================================================================
+// tlx — TrustLedger X command-line tool.
+//
+//   tlx seed-demo [--force]          create demo users, accounts, activity
+//   tlx status                       chain head, witnesses, reconciliation
+//   tlx verify [full|incremental]    run and record a verification
+//   tlx checkpoint                   obtain witness cosignatures now
+//   tlx forensic list | simulate <attack> | investigate | report <incident>
+//   tlx evidence export <txnId> [dir]
+//   tlx backup create | verify <file> | restore <file> <newDbPath>
+//   tlx import <file.csv> [all_or_nothing|best_effort]
+//   tlx report audit
+//   tlx user add <username> <role[,role]> (password from TLX_NEW_PASSWORD)
+//
+// Uses the same Platform (and therefore the same rules) as the server. Do not
+// run it against a data directory while the server is writing to it.
+// ===========================================================================
+#include "tlx/core/Clock.h"
+#include "tlx/core/Errors.h"
+#include "tlx/services/Analytics.h"
+#include "tlx/services/AuthService.h"
+#include "tlx/services/BackupService.h"
+#include "tlx/services/EvidenceService.h"
+#include "tlx/services/Forensics.h"
+#include "tlx/services/Integrity.h"
+#include "tlx/services/Platform.h"
+#include "tlx/services/Sync.h"
+#include "tlx/services/TransactionEngine.h"
+#include "tlx/services/Witness.h"
+#include "tlx/storage/Repositories.h"
+#include "tlx/storage/Store.h"
+
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <sstream>
+#include <sys/stat.h>
+
+using namespace tlx;
+
+namespace {
+
+void usage() {
+    std::cout << "usage: tlx <seed-demo|status|verify|checkpoint|forensic|evidence|backup|import|report|user> ...\n"
+                 "see the header of tools/tlx_cli.cpp or docs/DEMO_GUIDE.md\n";
+}
+
+std::string generatedPassword() {
+    // 12 random bytes -> 24 hex chars; written only to a 0600 file.
+    return "TLX-" + randomHex(10);
+}
+
+int seedDemo(Platform& p, bool force) {
+    if (ChainRepository(p.store()).count() > 0 && !force) {
+        std::cerr << "Data directory already contains a ledger. Use --force to add demo data anyway.\n";
+        return 1;
+    }
+    struct DemoUser { const char* username; const char* name; std::set<Role> roles; };
+    const std::vector<DemoUser> demoUsers = {
+        {"admin", "Asha Admin", {Role::Admin}},
+        {"operator", "Omar Operator", {Role::Operator}},
+        {"approver1", "Priya Approver", {Role::Approver}},
+        {"approver2", "Rahul Approver", {Role::Approver}},
+        {"auditor", "Meera Auditor", {Role::Auditor}},
+    };
+    std::map<std::string, std::string> passwords;
+    std::map<std::string, User> users;
+    for (const auto& du : demoUsers) {
+        const std::string pw = generatedPassword();
+        users.emplace(du.username, p.auth().createUser(du.username, du.name, du.roles, pw));
+        passwords[du.username] = pw;
+    }
+    const std::string credPath = p.config().dataDir + "/demo-credentials.txt";
+    {
+        std::ofstream out(credPath, std::ios::trunc);
+        out << "# TrustLedger X demo credentials (generated " << p.clock().nowIso() << ")\n"
+            << "# Random per installation. Delete this file after noting the passwords.\n";
+        for (const auto& du : demoUsers) out << du.username << "  " << passwords[du.username] << "\n";
+    }
+    ::chmod(credPath.c_str(), 0600);
+
+    const std::string op = users.at("operator").id();
+    auto open = [&](const char* name, Currency c = Currency::INR) {
+        return p.accounts().open(name, c, AccountKind::Customer, op).id();
+    };
+    const std::string treasury = open("Sunrise Traders Pvt Ltd — Treasury");
+    const std::string payroll = open("Sunrise Traders — Payroll");
+    const std::string vendor = open("Kaveri Supplies");
+    const std::string alice = open("Ananya Iyer");
+    const std::string bob = open("Vikram Nair");
+    const std::string usd = open("Sunrise Export Desk (USD)", Currency::USD);
+    auto submit = [&](const char* kind, const char* amount, const std::string& from, const std::string& to,
+                      const char* memo, const char* category, Currency c = Currency::INR, const std::string& original = "") {
+        TransactionSpec s;
+        s.kind = kind;
+        if (*amount) s.amount = Money::parse(amount, c);
+        s.sourceAccountId = from;
+        s.destinationAccountId = to;
+        s.memo = memo;
+        s.category = category;
+        s.originalTransactionId = original;
+        return p.engine().submit(s, op).txn;
+    };
+    auto signer = [&](const std::string& username) {
+        const std::string token = p.auth().login(username, passwords.at(username)).token;
+        return [&p, token](const std::string& m, std::string& pub) { return p.auth().sign(token, m, pub); };
+    };
+
+    for (int i = 0; i < 5; ++i) submit("credit", "45000", "", treasury, "Customer receipts batch", "receipts");
+    submit("credit", "48000", "", treasury, "Customer receipts batch", "receipts");
+    submit("credit", "8500", "", alice, "Salary credit", "salary");
+    submit("credit", "12000", "", bob, "Salary credit", "salary");
+    submit("credit", "2500", "", usd, "Export invoice 1182", "receipts", Currency::USD);
+    submit("transfer", "30000", treasury, payroll, "Monthly payroll funding", "payroll");
+    auto rent = submit("transfer", "2200", alice, vendor, "Office supplies", "purchase");
+    submit("debit", "1500", bob, "", "ATM withdrawal", "cash");
+    for (int i = 0; i < 6; ++i) submit("transfer", "120", bob, vendor, "Canteen", "food");
+    submit("transfer", "3800", bob, vendor, "Electronics", "purchase");   // outlier vs canteen history
+    submit("transfer", "9000", alice, bob, "Loan repayment", "personal"); // fails: insufficient funds
+    submit("refund", "400", "", "", "Partial refund — damaged item", "refund", Currency::INR, rent->id());
+
+    // Multi-party approvals: one fully approved + executed, one waiting, one rejected.
+    auto big = submit("transfer", "120000", treasury, vendor, "Quarterly supplier settlement", "settlement");
+    p.engine().decide(big->id(), users.at("approver1"), ApprovalDecision::Approve, "Invoice INV-2207 matched", signer("approver1"));
+    p.engine().decide(big->id(), users.at("approver2"), ApprovalDecision::Approve, "Budget available", signer("approver2"));
+    p.engine().execute(big->id(), op);
+    auto waiting = submit("transfer", "65000", treasury, payroll, "Bonus pool funding", "payroll");
+    p.engine().decide(waiting->id(), users.at("approver1"), ApprovalDecision::Approve, "Approved by HR", signer("approver1"));
+    auto rejected = submit("debit", "52000", treasury, "", "Cash withdrawal request", "cash");
+    p.engine().decide(rejected->id(), users.at("approver2"), ApprovalDecision::Reject,
+                      "Cash withdrawals above Rs 50,000 need CFO sign-off", signer("approver2"));
+    submit("transfer", "49500", treasury, vendor, "Advance payment 1/2", "settlement");   // just below threshold
+    submit("transfer", "48900", treasury, vendor, "Advance payment 2/2", "settlement");
+
+    // Dispute and reversal.
+    auto disputed = submit("transfer", "750", alice, vendor, "Duplicate order #4471", "purchase");
+    const auto d = p.engine().openDispute(disputed->id(), op, "Customer reports duplicate charge for order #4471");
+    p.engine().resolveDispute(d.id, op, true, "Merchant confirmed duplicate; reversed");
+
+    // Scheduled payment for tomorrow.
+    TransactionSpec sched;
+    sched.kind = "transfer";
+    sched.amount = Money::parse("5000", Currency::INR);
+    sched.sourceAccountId = payroll;
+    sched.destinationAccountId = bob;
+    sched.memo = "Scheduled salary advance";
+    sched.category = "payroll";
+    sched.scheduledForMs = p.clock().nowMillis() + kMillisPerDay;
+    p.engine().submit(sched, op);
+
+    p.witnesses().checkpointNow(p.clock().nowMillis());
+
+    // Offline devices.
+    auto& sync = p.sync();
+    const auto devA = sync.provisionDevice("Field tablet — Pune branch", op);
+    const auto devB = sync.provisionDevice("Collection agent handset", op);
+    sync.allocateEnvelope(devA.id, alice, Money::parse("1500", Currency::INR), op, 3 * kMillisPerDay);
+    sync.setOnline(devA.id, false, op);
+    sync.setOnline(devB.id, false, op);
+    auto spend = [&](const char* amount, const std::string& from, const std::string& to) {
+        return DeviceNode::Spend{"transfer", Money::parse(amount, Currency::INR), from, to, op, ""};
+    };
+    sync.recordOffline(devA.id, spend("600", alice, vendor));
+    sync.recordOffline(devA.id, spend("700", alice, vendor));
+    sync.recordOffline(devA.id, spend("2000", bob, vendor));   // provisional: no envelope
+    sync.recordOffline(devB.id, spend("5500", bob, alice));
+    sync.setOnline(devA.id, true, op);
+    sync.synchronize(devA.id, op, {});
+    // Device B stays offline: bring it online in the UI and sync to see the overdraft conflict.
+
+    p.witnesses().checkpointNow(p.clock().nowMillis());
+    const auto run = p.integrity().run("full", "seed-demo");
+
+    std::cout << "Demo data created in " << p.config().dataDir << "\n"
+              << "  accounts: " << AccountRepository(p.store()).count() << ", chain events: "
+              << ChainRepository(p.store()).count() << ", verification: " << run.status << "\n"
+              << "  credentials written to " << credPath << " (mode 0600):\n";
+    for (const auto& du : demoUsers) std::cout << "    " << du.username << "  " << passwords[du.username] << "\n";
+    return 0;
+}
+
+std::string readAll(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw ValidationException("Cannot read " + path);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        usage();
+        return 64;
+    }
+    const std::vector<std::string> args(argv + 1, argv + argc);
+    try {
+        PlatformConfig cfg = PlatformConfig::fromEnvironment();
+        cfg.startScheduler = false;
+        Platform p(cfg);
+        std::lock_guard<std::mutex> lock(p.mutex());
+        const std::string& cmd = args[0];
+        if (cmd == "seed-demo") return seedDemo(p, args.size() > 1 && args[1] == "--force");
+        if (cmd == "status") {
+            const auto head = ChainRepository(p.store()).head();
+            std::cout << "chain events: " << (head ? head->seq : 0) << "\nhead hash: " << (head ? head->hash : "-") << "\n";
+            for (const auto& w : p.witnesses().compareAll()) std::cout << "witness " << w.witnessId << ": " << w.status << " — " << w.detail << "\n";
+            const auto r = p.reconciliation().reconcile(p.clock().nowMillis());
+            std::cout << "reconciliation: " << r.status << " (" << r.accountsChecked << " accounts)\n";
+            return 0;
+        }
+        if (cmd == "verify") {
+            const auto run = p.integrity().run(args.size() > 1 ? args[1] : "full", "cli");
+            std::cout << run.strategy << " verification " << run.id << ": " << run.status << " — " << run.eventsChecked
+                      << " events, " << run.threadsUsed << " thread(s), " << run.durationMicros / 1000.0 << " ms, witness "
+                      << run.witnessStatus << "\n";
+            for (const auto& f : run.findings) std::cout << "  [" << f.severity << "] " << f.category << " " << f.subjectId << ": " << f.detail << "\n";
+            return run.status == "valid" ? 0 : 1;
+        }
+        if (cmd == "checkpoint") {
+            for (const auto& cp : p.witnesses().checkpointNow(p.clock().nowMillis())) {
+                std::cout << cp.witnessId << " signed tree size " << cp.treeSize << " root " << cp.merkleRoot << "\n";
+            }
+            return 0;
+        }
+        if (cmd == "forensic" && args.size() >= 2) {
+            if (args[1] == "list") {
+                for (const auto& a : ForensicLab::catalog()) std::cout << a.id << "\t" << a.title << "\n";
+                return 0;
+            }
+            if (args[1] == "simulate" && args.size() >= 3) {
+                const auto inc = p.forensics().simulate(args[2], "cli");
+                std::cout << p.forensics().markdownReport(inc.id);
+                return 0;
+            }
+            if (args[1] == "investigate") {
+                const auto inc = p.forensics().investigateLive("cli");
+                if (!inc) { std::cout << "Live ledger verified clean; no incident opened.\n"; return 0; }
+                std::cout << p.forensics().markdownReport(inc->id);
+                return 1;
+            }
+            if (args[1] == "report" && args.size() >= 3) {
+                std::cout << p.forensics().markdownReport(args[2]);
+                return 0;
+            }
+        }
+        if (cmd == "evidence" && args.size() >= 3 && args[1] == "export") {
+            const std::string dir = args.size() > 3 ? args[3] : p.config().dataDir + "/exports";
+            const std::string path = p.evidence().exportToFile(args[2], "cli", dir);
+            const auto anchors = p.evidence().defaultAnchors();
+            std::cout << "Evidence written to " << path << "\nVerify independently with:\n  tlx-verify " << path;
+            for (const auto& k : anchors.witnessKeys) std::cout << " --witness-key " << k;
+            for (const auto& k : anchors.organizationKeys) std::cout << " --org-key " << k;
+            std::cout << "\n";
+            return 0;
+        }
+        if (cmd == "backup" && args.size() >= 2) {
+            if (args[1] == "create") {
+                const auto b = p.backups().createBackup();
+                std::cout << "Backup " << b.path << " (" << b.bytes << " bytes, chain head " << b.chainHeadSeq << ")\n";
+                return 0;
+            }
+            if (args[1] == "verify" && args.size() >= 3) {
+                const auto b = p.backups().verifyBackup(args[2]);
+                std::cout << "Backup OK: chain head " << b.chainHeadSeq << ", sha256 " << b.plaintextSha256 << "\n";
+                return 0;
+            }
+            if (args[1] == "restore" && args.size() >= 4) {
+                p.backups().restoreTo(args[2], args[3]);
+                std::cout << "Restored to " << args[3] << " (live database untouched)\n";
+                return 0;
+            }
+        }
+        if (cmd == "import" && args.size() >= 2) {
+            const auto rep = p.backups().importCsv(readAll(args[1]), "cli-import", args.size() > 2 ? args[2] : "all_or_nothing");
+            std::cout << rep.mode << ": " << rep.imported << " imported, " << rep.rejected << " rejected"
+                      << (rep.committed ? "" : " (nothing committed)") << "\n";
+            for (const auto& r : rep.results) std::cout << "  line " << r.line << ": " << (r.ok ? "ok " : "ERR ") << r.message << " " << r.transactionId << "\n";
+            return rep.rejected == 0 ? 0 : 1;
+        }
+        if (cmd == "report" && args.size() >= 2 && args[1] == "audit") {
+            std::cout << "Audit report: " << p.backups().writeAuditReport("cli") << "\n";
+            return 0;
+        }
+        if (cmd == "user" && args.size() >= 4 && args[1] == "add") {
+            const char* pw = std::getenv("TLX_NEW_PASSWORD");
+            if (!pw) throw ValidationException("Set TLX_NEW_PASSWORD for the new user's password.");
+            std::set<Role> roles;
+            std::stringstream ss(args[3]);
+            std::string r;
+            while (std::getline(ss, r, ',')) roles.insert(parseOrThrow<Role>(r, "role"));
+            const auto u = p.auth().createUser(args[2], args[2], roles, pw);
+            std::cout << "Created " << u.username() << " (" << u.id() << ")\n";
+            return 0;
+        }
+        usage();
+        return 64;
+    } catch (const TlxException& e) {
+        std::cerr << "error [" << e.code() << "]: " << e.what() << "\n";
+        return 1;
+    } catch (const std::exception& e) {
+        std::cerr << "error: " << e.what() << "\n";
+        return 1;
+    }
+}
