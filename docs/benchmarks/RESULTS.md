@@ -67,7 +67,7 @@ A *broken promise* is a spend the device reported as done that the ledger later 
 | 5 | naive | 700 | 700 | **427** | 273 | INR 198,736.00 | 427 |
 | 5 | envelope | 700 | 280 | **0** | 280 | INR 173,483.00 | 420 |
 
-Interpretation: zero broken promises under envelopes holds **by construction** (envelopes never exceed the balance), so these trials verify that the implementation keeps the guarantee; they do not measure an improvement. The naive baseline promises every offline spend with no limit at all. The lower value applied under envelopes comes mostly from not returning unused envelope money before provisional spends are merged (an audit replica with release before merging removes most of it — `docs/audit/BENCHMARK_VALIDATION.md` §4). Reserving funds matters most when online spending continues while devices are offline, which this experiment does not model. This is the classic escrow/demarcation trade-off (O'Neil 1986; Barbará & Garcia-Molina 1992).
+Interpretation: zero broken promises under envelopes holds **by construction** (envelopes never exceed the balance), so these trials verify that the implementation keeps the guarantee; they do not measure an improvement. The naive baseline promises every offline spend with no limit at all, so it is a weak comparison. The lower value applied under envelopes comes mostly from not returning unused envelope money before provisional spends are merged (an audit replica with release before merging removes most of it — `docs/audit/BENCHMARK_VALIDATION.md` §4). Reserving funds matters most when online spending continues while devices are offline, which this experiment does not model. This is the classic escrow/demarcation trade-off (O'Neil 1986; Barbará & Garcia-Molina 1992).
 
 ## 5. Memory
 

@@ -379,7 +379,8 @@ int main(int argc, char** argv) {
         }
         r.line("\nInterpretation: zero broken promises under envelopes holds **by construction** (envelopes never "
                "exceed the balance), so these trials verify that the implementation keeps the guarantee; they do not "
-               "measure an improvement. The naive baseline promises every offline spend with no limit at all. The lower "
+               "measure an improvement. The naive baseline promises every offline spend with no limit at all, so it is a "
+               "weak comparison. The lower "
                "value applied under envelopes comes mostly from not returning unused envelope money before provisional "
                "spends are merged (an audit replica with release before merging removes most of it — "
                "`docs/audit/BENCHMARK_VALIDATION.md` §4). Reserving funds matters most when online spending continues "
