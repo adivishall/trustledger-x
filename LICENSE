@@ -1,0 +1,12 @@
+Copyright (c) 2026 The TrustLedger X project team. All rights reserved.
+
+This repository is private. No licence is granted to copy, modify, distribute,
+publish or use this software or its documentation, in whole or in part, except
+with the prior written permission of the copyright holders.
+
+Portions derive from the team's earlier "Tamper-Evident Financial Transaction
+Logger" (TETL) course project, which remains the work of its original authors.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED. IT IS AN ACADEMIC AND RESEARCH PROTOTYPE AND MUST NOT BE USED TO
+PROCESS REAL FINANCIAL TRANSACTIONS.

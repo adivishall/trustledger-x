@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (${{ matrix.build_type }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        build_type: [Debug, Release]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain and libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake g++ libssl-dev libsqlite3-dev
+      - name: Configure
+        run: cmake -S backend -B backend/build -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+      - name: Build
+        run: cmake --build backend/build -j"$(nproc)"
+      - name: TrustLedger X tests
+        working-directory: backend/build
+        run: ./tlx-tests
+      - name: Original TETL tests
+        working-directory: backend/build
+        run: ./tetl-tests
+      - name: Benchmark smoke run (Release only)
+        if: matrix.build_type == 'Release'
+        working-directory: backend/build
+        run: ./tlx-bench --quick > /dev/null
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - name: Unit tests
+        run: npm test
+      - name: Type check
+        run: npm run typecheck
+      - name: Production build
+        run: npx vite build
+
+  docs:
+    name: Docs and scripts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Markdown links resolve
+        run: python3 scripts/check_doc_links.py
+      - name: Shell scripts parse
+        run: for f in scripts/*.sh; do bash -n "$f"; done
+      - name: No secrets or runtime data committed
+        run: |
+          if git ls-files | grep -E '(^|/)(backend/data/|docs/research/)|\.(key|pem|p12|sqlite|db)$|demo-credentials|(^|/)\.env' ; then
+            echo "::error::runtime data, keys or private material is tracked"; exit 1
+          fi
