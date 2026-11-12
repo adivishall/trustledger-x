@@ -47,6 +47,22 @@ struct LoginResult {
     std::int64_t expiresAtMs;
 };
 
+// Three-phase login so the expensive PBKDF2 work can run WITHOUT the
+// platform mutex (TlxApi does this for POST /auth/login):
+//   1. findLoginCandidate   — database read      (caller holds the platform mutex)
+//   2. verifyCredentials    — CPU only (PBKDF2)  (NO lock needed; touches no shared state)
+//   3. completeLogin        — database write     (caller holds the platform mutex)
+// login() runs all three for callers that already hold the mutex (CLI, tests).
+struct LoginCandidate {
+    std::optional<User> user;
+};
+
+struct VerifiedCredentials {
+    std::string userId;
+    std::string passwordHash;   // re-checked in completeLogin (password changed meanwhile?)
+    std::unique_ptr<crypto::Ed25519KeyPair> signingKey;
+};
+
 class AuthService {
 public:
     AuthService(Store& store, const Clock& clock);
@@ -54,6 +70,15 @@ public:
     User createUser(const std::string& username, const std::string& displayName, const std::set<Role>& roles,
                     const std::string& password);
     LoginResult login(const std::string& username, const std::string& password);
+
+    LoginCandidate findLoginCandidate(const std::string& username) const;
+    // Unknown or disabled users get the same PBKDF2 work as real ones (no
+    // timing-based user enumeration). nullopt = wrong credentials.
+    std::optional<VerifiedCredentials> verifyCredentials(const LoginCandidate& candidate,
+                                                         const std::string& password) const;
+    // Throws AuthenticationException if the account was disabled or its
+    // password changed between phases.
+    LoginResult completeLogin(VerifiedCredentials verified);
     void logout(const std::string& token);
 
     // Resolves a bearer token. Throws AuthenticationException.

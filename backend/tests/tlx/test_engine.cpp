@@ -336,3 +336,44 @@ TLX_TEST(fault_injection_crash_mid_transfer_rolls_back_completely) {
     CHECK(retried->state() == TransactionState::Completed);
     CHECK_EQ(env.balance(b), 25000);
 }
+
+// Regression (audit recheck, 12 Nov 2026): the scheduler executed a due
+// scheduled transaction without re-checking its approvals, so a high-value
+// transfer approved now but scheduled beyond the 48 h approval validity was
+// still posted with expired signatures. The scheduler now applies the same
+// rule as a manual execute(): it expires such a transaction and posts nothing.
+TLX_TEST(scheduled_execution_revalidates_approvals_at_due_time) {
+    EngineEnv env("sched-approvals");
+    const auto a = env.openAccount("Treasury");
+    const auto b = env.openAccount("Supplier");
+    for (int i = 0; i < 3; ++i) env.run("credit", "40000", "", a);   // 120,000 (below the approval threshold each)
+    auto scheduleTransfer = [&](std::int64_t dueInMs) {
+        TransactionSpec s = specOf("transfer", env.inr("60000"));
+        s.sourceAccountId = a;
+        s.destinationAccountId = b;
+        s.scheduledForMs = env.clock.nowMillis() + dueInMs;
+        auto t = env.engine->submit(s, env.op->id()).txn;
+        CHECK(t->state() == TransactionState::PendingApproval);
+        env.engine->decide(t->id(), *env.ap1, ApprovalDecision::Approve, "", env.signerFor(env.tokAp1));
+        const auto after = env.engine->decide(t->id(), *env.ap2, ApprovalDecision::Approve, "", env.signerFor(env.tokAp2));
+        CHECK(after->state() == TransactionState::Scheduled);
+        return t->id();
+    };
+    // Due in 72 h, approvals valid for 48 h: must expire, nothing posted.
+    const std::string late = scheduleTransfer(72 * kMillisPerHour);
+    env.clock.advanceMillis(72 * kMillisPerHour + 1);
+    const auto tick = env.engine->runDue();
+    CHECK_EQ(tick.executed, 0);
+    CHECK_EQ(tick.expired, 1);
+    CHECK(TransactionStore(*env.store, env.factory).find(late)->state() == TransactionState::Expired);
+    CHECK_EQ(env.balance(a), std::int64_t{12000000});
+    CHECK_EQ(env.balance(b), std::int64_t{0});
+    // Due in 1 h with fresh approvals: executes normally.
+    env.tokAp1 = env.auth->login("approver1", tlxtest::kPassword).token;
+    env.tokAp2 = env.auth->login("approver2", tlxtest::kPassword).token;
+    const std::string onTime = scheduleTransfer(kMillisPerHour);
+    env.clock.advanceMillis(kMillisPerHour + 1);
+    CHECK_EQ(env.engine->runDue().executed, 1);
+    CHECK(TransactionStore(*env.store, env.factory).find(onTime)->state() == TransactionState::Completed);
+    CHECK_EQ(env.balance(b), std::int64_t{6000000});
+}

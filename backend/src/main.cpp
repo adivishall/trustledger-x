@@ -9,6 +9,7 @@
 // CLI utilities: `tlx` (platform), `tetl` (legacy), `tlx-verify` (auditor).
 #include "api/ApiRoutes.h"
 #include "api/HttpServer.h"
+#include "api/StaticFiles.h"
 #include "api/ServerContext.h"
 #include "repositories/AuditRepository.h"
 #include "repositories/TransactionRepository.h"
@@ -20,7 +21,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <iterator>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -39,38 +39,12 @@ bool hasFlag(int argc, char** argv, const char* flag) {
     return false;
 }
 
-std::string contentTypeFor(const fs::path& p) {
-    const std::string ext = p.extension().string();
-    if (ext == ".html") return "text/html; charset=utf-8";
-    if (ext == ".js") return "text/javascript; charset=utf-8";
-    if (ext == ".css") return "text/css; charset=utf-8";
-    if (ext == ".svg") return "image/svg+xml";
-    if (ext == ".png") return "image/png";
-    if (ext == ".ico") return "image/x-icon";
-    if (ext == ".json") return "application/json";
-    if (ext == ".woff2") return "font/woff2";
-    return "application/octet-stream";
-}
-
-// Serves the built single-page app. Rejects any path containing "..".
-tetl::HttpResponse serveStatic(const std::string& root, const tetl::HttpRequest& req) {
-    tetl::HttpResponse r;
-    if (req.method != "GET" || req.path.find("..") != std::string::npos) {
-        r.status = 404;
-        r.body = "{\"ok\":false,\"error\":\"not found\"}";
-        return r;
-    }
-    fs::path p = fs::path(root) / (req.path == "/" ? "index.html" : req.path.substr(1));
-    if (!fs::is_regular_file(p)) p = fs::path(root) / "index.html";   // SPA fallback
-    std::ifstream in(p, std::ios::binary);
-    if (!in) {
-        r.status = 404;
-        r.body = "{\"ok\":false,\"error\":\"static file not found\"}";
-        return r;
-    }
-    r.body.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-    r.contentType = contentTypeFor(p);
-    return r;
+std::size_t envSize(const char* name, std::size_t fallback) {
+    const std::string v = envOr(name, "");
+    if (v.empty()) return fallback;
+    const unsigned long n = std::stoul(v);
+    if (n == 0 || n > 100000) throw std::runtime_error(std::string(name) + " is out of range");
+    return static_cast<std::size_t>(n);
 }
 
 } // namespace
@@ -83,7 +57,9 @@ int main(int argc, char** argv) {
                      "  TLX_WITNESS_DIRS        comma-separated witness directories (default <data>/witnesses/witness-1)\n"
                      "  TLX_WITNESS_QUORUM      witnesses required per checkpoint (default 1)\n"
                      "  TLX_PII_KEY             64-hex AES key for PII (default: generated key file)\n"
-                     "  TLX_STATIC_DIR          serve the built dashboard from this directory\n"
+                     "  TLX_REQUIRE_EXISTING_KEYS=1  fail closed: never generate keys, database or witness keys\n"
+                     "  TLX_STATIC_DIR          serve the built dashboard from this directory (absolute path)\n"
+                     "  TLX_HTTP_WORKERS, TLX_HTTP_MAX_QUEUE, TLX_HTTP_TIMEOUT_MS, TLX_SHUTDOWN_GRACE_MS  HTTP limits\n"
                      "  TETL_PORT               port (default 8080)\n"
                      "  TETL_CORS_ORIGIN        allowed browser origin (default http://localhost:5173)\n"
                      "  TETL_ENCRYPTION_KEY[_FILE], TETL_DB_PATH, TETL_DATA_DIR  legacy TETL logger settings\n";
@@ -93,10 +69,30 @@ int main(int argc, char** argv) {
         const int port = std::stoi(envOr("TETL_PORT", "8080"));
         const std::string cors = envOr("TETL_CORS_ORIGIN", "http://localhost:5173");
         const std::string staticDir = envOr("TLX_STATIC_DIR", "");
+        tetl::HttpServerOptions httpOptions;
+        httpOptions.workerThreads = envSize("TLX_HTTP_WORKERS", httpOptions.workerThreads);
+        httpOptions.maxQueuedConnections = envSize("TLX_HTTP_MAX_QUEUE", httpOptions.maxQueuedConnections);
+        httpOptions.readTimeoutMs = static_cast<int>(envSize("TLX_HTTP_TIMEOUT_MS", 10000));
+        httpOptions.writeTimeoutMs = httpOptions.readTimeoutMs;
+        httpOptions.shutdownGraceMs = static_cast<int>(envSize("TLX_SHUTDOWN_GRACE_MS", 5000));
+
+        // ---- dashboard (validated BEFORE any data is created) ------------
+        std::unique_ptr<tetl::StaticFileServer> staticFiles;
+        if (!staticDir.empty()) {
+            staticFiles = std::make_unique<tetl::StaticFileServer>(staticDir);
+        }
 
         // ---- TrustLedger X platform -------------------------------------
         tlx::Platform platform(tlx::PlatformConfig::fromEnvironment());
         tlx::TlxApi api(platform);
+        if (staticFiles) {
+            // The data directory (keys, database, credentials) must never be
+            // reachable through the static root, in either direction.
+            const fs::path dataCanon = fs::canonical(platform.config().dataDir);
+            if (tetl::pathIsWithin(dataCanon, staticFiles->root()) || tetl::pathIsWithin(staticFiles->root(), dataCanon)) {
+                throw std::runtime_error("TLX_STATIC_DIR and TLX_DATA_DIR overlap; refusing to serve the data directory");
+            }
+        }
 
         // ---- legacy TETL logger (optional: needs its original key) -------
         std::unique_ptr<tetl::EncryptionManager> legacyCrypto;
@@ -113,16 +109,19 @@ int main(int argc, char** argv) {
         } catch (const std::exception& e) {
             std::cerr << "Legacy TETL logger disabled: " << e.what() << "\n";
         }
+        api.setLegacyLoggerEnabled(legacyRoutes != nullptr);
 
+        // Always loopback: the application is reachable from this machine only.
         tetl::HttpServer server("127.0.0.1", port, cors, [&](const tetl::HttpRequest& req) -> tetl::HttpResponse {
             if (req.path.rfind("/api/v2/", 0) == 0 || req.path == "/api/v2") return api.handle(req);
             if (req.path.rfind("/api/", 0) == 0) {
                 if (legacyRoutes) return legacyRoutes->dispatch(req);
                 return tetl::HttpServer::errorResponse(503, "Legacy TETL logger is not configured (set TETL_ENCRYPTION_KEY_FILE).");
             }
-            if (!staticDir.empty()) return serveStatic(staticDir, req);
+            if (staticFiles) return staticFiles->serve(req);
             return tetl::HttpServer::errorResponse(404, "Not found. The dashboard runs on the Vite dev server (port 5173).");
-        });
+        }, httpOptions);
+        server.listen();
 
         std::cout << "TrustLedger X listening on http://127.0.0.1:" << port << "\n"
                   << "  platform data : " << platform.config().dataDir << "\n"
@@ -130,11 +129,13 @@ int main(int argc, char** argv) {
                   << "  legacy TETL   : " << (legacyRoutes ? "enabled on /api" : "disabled") << "\n"
                   << "  witnesses     : " << platform.config().witnessDirs.size() << " (quorum "
                   << platform.config().witnessQuorum << ")\n"
-                  << (staticDir.empty() ? "" : "  dashboard     : serving " + staticDir + "\n")
-                  << "Press Ctrl+C to stop.\n"
+                  << (staticFiles ? "  dashboard     : serving " + staticFiles->root().string() + "\n" : "")
+                  << "  http workers  : " << httpOptions.workerThreads << " (queue " << httpOptions.maxQueuedConnections
+                  << ", timeout " << httpOptions.readTimeoutMs << " ms)\n"
+                  << "Press Ctrl+C (SIGINT) or send SIGTERM to stop.\n"
                   << std::flush;
-        server.run();
-        std::cout << "\nServer stopped.\n";
+        server.run();   // returns only after every worker thread has been joined
+        std::cout << "\nServer stopped: listener closed, all requests finished. Closing the database.\n" << std::flush;
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "TrustLedger X server failed to start: " << e.what() << "\n";

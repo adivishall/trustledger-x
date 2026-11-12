@@ -48,3 +48,9 @@ test('client unwraps {ok,data}, sends the bearer token and maps typed errors', a
   assert.equal(await request('GET', '/report', undefined, {}, fakeFetch(200, '# Report')), '# Report')
   setToken(null)
 })
+
+test('a network failure explains how to start the local server (not a stale port)', async () => {
+  const failing = (() => Promise.reject(new TypeError('fetch failed'))) as unknown as typeof fetch
+  await assert.rejects(request('GET', '/health', undefined, {}, failing), (e: unknown) =>
+    e instanceof ApiError && e.code === 'network' && /start-local-trustledger\.sh/.test(e.message) && !/8080/.test(e.message))
+})

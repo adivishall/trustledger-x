@@ -65,8 +65,10 @@ public:
 
 class DirectoryWitness final : public CheckpointWitness {
 public:
-    // Creates the directory and a key on first use (mode 0600).
-    DirectoryWitness(std::string witnessId, std::string directory);
+    // Creates the directory (0700) and a key (0600) on first use. With
+    // allowCreate = false (TLX_REQUIRE_EXISTING_KEYS=1) a missing directory or
+    // key is an error and nothing is generated.
+    DirectoryWitness(std::string witnessId, std::string directory, bool allowCreate = true);
 
     std::string id() const override { return m_id; }
     std::string publicKeyHex() const override { return m_publicKey; }

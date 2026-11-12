@@ -71,6 +71,7 @@ export function relativeTime(iso: string | number | null | undefined, now = Date
 
 export function formatDuration(ms: number): string {
   if (!ms || ms < 0) return '0s'
+  if (ms < 1000) return '<1s'
   const s = Math.floor(ms / 1000)
   if (s < 60) return `${s}s`
   const m = Math.floor(s / 60)

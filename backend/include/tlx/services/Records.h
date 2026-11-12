@@ -146,6 +146,12 @@ struct Notification {
     std::string subjectId;
     std::int64_t createdAtMs{0};
     bool read{false};
+    // Transaction state in which this notice still asks for action
+    // ("pending_approval" for approvers, "approved" for operators). Empty for
+    // purely informational notices. The inbox hides a notice once its
+    // transaction has left that state, so the bell never points at work that
+    // is already done.
+    std::string actionableWhile;
 };
 
 // ---- JSON helpers shared by API + traits --------------------------------

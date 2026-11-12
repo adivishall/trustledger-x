@@ -89,8 +89,8 @@ class FullVerification final : public VerificationStrategy {
 public:
     std::string name() const override { return "full"; }
     std::string description() const override {
-        return "Re-hash every event in parallel, check links, cross-check ledger tables, reconcile balances, "
-               "verify local checkpoints and compare with independent witnesses.";
+        return "Re-hash every event (split across worker threads once the chain has 2,048+ events), check links, cross-check ledger tables, reconcile balances, "
+               "verify local checkpoints and compare with the witness logs.";
     }
     VerificationRun run(VerificationContext& ctx, const std::string& requestedBy) const override;
 };

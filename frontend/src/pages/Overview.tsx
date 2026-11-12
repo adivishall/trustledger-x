@@ -5,6 +5,7 @@ import { Badge, Button, Card, ErrorBanner, PageHeader, Skeleton, Stat, StatusPil
 import { tlx } from '../lib/client.ts'
 import { formatMinor, relativeTime, titleCase } from '../lib/format.ts'
 import { useAsync } from '../lib/hooks.tsx'
+import { integrityCoverage } from '../lib/coverage.ts'
 
 const stateColors: Record<string, string> = {
   completed: '#0f766e', pending_approval: '#d97706', approved: '#14b8a6', scheduled: '#0284c7', failed: '#e11d48',
@@ -16,6 +17,11 @@ export default function Overview() {
   const s = o?.transactionsByState ?? {}
   const verification = o?.latestVerification
   const witnessIssue = o?.witnesses.find(w => w.status === 'rollback' || w.status === 'divergent')
+  // Coverage of the latest verification and of the witnesses is computed from
+  // persisted data, so the card never presents an old run as covering events
+  // that were recorded after it.
+  const { unverified, unwitnessed } = o ? integrityCoverage(o) : { unverified: 0, unwitnessed: 0 }
+  const reserved = Object.entries(o?.reservedInEnvelopesMinor ?? {}).filter(([, v]) => v !== 0)
 
   return (
     <>
@@ -39,7 +45,10 @@ export default function Overview() {
               value={Object.entries(o.aggregateBalanceMinor).length
                 ? <span className="flex flex-col">{Object.entries(o.aggregateBalanceMinor).map(([c, v]) => <span key={c}>{formatMinor(v, c)}</span>)}</span>
                 : '—'}
-              hint={`${o.accounts} accounts`} />
+              hint={<>
+                {o.customerAccounts ?? o.accounts} customer account{(o.customerAccounts ?? o.accounts) === 1 ? '' : 's'}
+                {reserved.length > 0 && <span className="block">+ {reserved.map(([c, v]) => formatMinor(v, c)).join(', ')} reserved for offline devices</span>}
+              </>} />
             <Stat label="Executed volume" icon={<ArrowLeftRight className="h-4 w-4" />}
               value={Object.entries(o.executedVolumeMinor).length
                 ? <span className="flex flex-col">{Object.entries(o.executedVolumeMinor).map(([c, v]) => <span key={c}>{formatMinor(v, c)}</span>)}</span>
@@ -52,18 +61,24 @@ export default function Overview() {
           </div>
 
           <div className="mt-5 grid grid-cols-1 gap-5 xl:grid-cols-3">
-            <Card title="Integrity status" subtitle="Latest verification and independent witnesses" className="xl:col-span-1"
+            <Card title="Integrity status" subtitle="Latest verification and witness checkpoints" className="xl:col-span-1"
               actions={<a href="#/integrity" className="text-sm font-medium text-teal-700 hover:underline">Details</a>}>
               <div className="flex items-center gap-3">
                 {verification?.status === 'valid'
-                  ? <ShieldCheck className="h-9 w-9 text-emerald-600" /> : <ShieldAlert className="h-9 w-9 text-amber-600" />}
+                  ? <ShieldCheck className={`h-9 w-9 ${unverified ? 'text-amber-600' : 'text-emerald-600'}`} />
+                  : <ShieldAlert className="h-9 w-9 text-amber-600" />}
                 <div>
                   <p className="text-sm font-semibold text-slate-900">
-                    {verification ? (verification.status === 'valid' ? 'Ledger verified' : 'Verification failed') : 'Not yet verified'}
+                    {!verification ? 'Not yet verified'
+                      : verification.status !== 'valid' ? 'Verification failed'
+                      : unverified ? `Verified through event #${verification.toSeq}` : 'Ledger verified'}
                   </p>
                   <p className="text-xs text-slate-500">
-                    {verification ? `${titleCase(verification.strategy)} · ${verification.eventsChecked} events · ${relativeTime(verification.completedAtMs)}` : 'Run a verification from the Integrity Center.'}
+                    {verification ? `${titleCase(verification.strategy)} run · ${verification.eventsChecked} events checked · ${relativeTime(verification.completedAtMs)}` : 'Run a verification from the Integrity Center.'}
                   </p>
+                  {verification?.status === 'valid' && unverified > 0 && (
+                    <p className="mt-0.5 text-xs text-amber-700">{unverified} newer event{unverified === 1 ? '' : 's'} not yet verified — <a href="#/integrity" className="underline">run a verification</a></p>
+                  )}
                 </div>
               </div>
               <ul className="mt-4 space-y-2 text-sm">
@@ -74,7 +89,7 @@ export default function Overview() {
                   </li>
                 ))}
                 <li className="flex justify-between text-slate-600">Chain events <span className="tabular-nums text-slate-900">{o.chainEvents}</span></li>
-                <li className="flex justify-between text-slate-600">Not yet witnessed <span className="tabular-nums text-slate-900">{o.eventsSinceCheckpoint}</span></li>
+                <li className="flex justify-between text-slate-600">Not yet witnessed <span className="tabular-nums text-slate-900">{unwitnessed}</span></li>
                 <li className="flex justify-between text-slate-600">Reconciliation
                   {o.reconciliation ? <StatusPill value={o.reconciliation.status} /> : <span className="text-xs text-slate-400">pending first run</span>}
                 </li>

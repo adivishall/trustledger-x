@@ -4,6 +4,7 @@
 #include "services/EncryptionManager.h"
 #include "tlx/core/Clock.h"
 #include "tlx/core/Errors.h"
+#include "tlx/core/SecureFiles.h"
 #include "tlx/crypto/Crypto.h"
 #include "tlx/services/Analytics.h"
 #include "tlx/services/Integrity.h"
@@ -21,6 +22,7 @@
 #include <iterator>
 #include <sstream>
 #include <sys/stat.h>
+#include <unistd.h>
 
 namespace tlx {
 
@@ -35,27 +37,33 @@ std::string readFile(const std::string& path) {
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
-void writeFileAtomic(const std::string& path, const std::string& data) {
-    const std::string tmp = path + ".partial";
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) throw StorageException("Cannot write " + tmp);
-        out.write(data.data(), static_cast<std::streamsize>(data.size()));
-        out.close();
-        if (!out) throw StorageException("Write failed for " + tmp + " (disk full?)");
+// 0600 temp file + rename (atomic on POSIX).
+void writeFileAtomic(const std::string& path, const std::string& data) { securefs::replacePrivateFileAtomic(path, data); }
+
+// Writes a NEW file; never replaces an existing one (link() fails with EEXIST).
+void writeFileNoClobber(const std::string& path, const std::string& data) {
+    const std::string tmp = path + ".restoring-" + randomHex(6);
+    securefs::writeNewPrivateFile(tmp, data);
+    if (::link(tmp.c_str(), path.c_str()) != 0) {
+        std::error_code ec;
+        fs::remove(tmp, ec);
+        throw ValidationException("Refusing to overwrite an existing file: " + path);
     }
-    fs::rename(tmp, path);
+    std::error_code ec;
+    fs::remove(tmp, ec);
 }
 
-std::string loadKey(const std::string& path) {
+std::string loadKey(const std::string& path, bool allowCreate) {
     if (!fs::exists(path)) {
-        fs::create_directories(fs::path(path).parent_path());
-        std::ofstream(path) << randomHex(32) << "\n";
-        ::chmod(path.c_str(), 0600);
+        if (!allowCreate) {
+            throw StorageException("Required key file missing: " + path +
+                                   " (TLX_REQUIRE_EXISTING_KEYS=1 forbids generating a replacement).");
+        }
+        securefs::createPrivateDirectories(fs::path(path).parent_path());
+        securefs::writeNewPrivateFile(path, randomHex(32) + "\n");   // exclusive create, 0600
     }
-    std::ifstream in(path);
-    std::string hex;
-    std::getline(in, hex);
+    const std::string hex = securefs::readFirstLine(path);
+    if (!securefs::isHex64(hex)) throw CryptographicException("Key file " + path + " is malformed (expected 64 hex characters).");
     return hex;
 }
 
@@ -86,14 +94,15 @@ std::vector<std::string> splitCsv(const std::string& line) {
 
 } // namespace
 
-BackupService::BackupService(Platform& platform, std::string backupDir, std::string backupKeyPath)
+BackupService::BackupService(Platform& platform, std::string backupDir, std::string backupKeyPath, bool allowCreateKey)
     : m_platform(platform), m_dir(std::move(backupDir)),
-      m_key(std::make_unique<tetl::EncryptionManager>(loadKey(backupKeyPath))) {}
+      m_key(std::make_unique<tetl::EncryptionManager>(loadKey(backupKeyPath, allowCreateKey))) {}
 
 BackupInfo BackupService::createBackup() {
-    fs::create_directories(m_dir);
+    securefs::createPrivateDirectories(m_dir);
     Store& store = m_platform.store();
     const std::string snapshot = m_dir + "/snapshot-" + randomHex(4) + ".sqlite";
+    securefs::ensurePrivateFile(snapshot);   // the short-lived plaintext snapshot is 0600 too
     // SQLite ONLINE BACKUP API: consistent snapshot while the DB stays open.
     sqlite3* dest = nullptr;
     if (sqlite3_open(snapshot.c_str(), &dest) != SQLITE_OK) {
@@ -103,12 +112,16 @@ BackupInfo BackupService::createBackup() {
     sqlite3_backup* b = sqlite3_backup_init(dest, "main", store.db().handle(), "main");
     if (!b) {
         sqlite3_close(dest);
+        fs::remove(snapshot);
         throw StorageException("sqlite3_backup_init failed.");
     }
     sqlite3_backup_step(b, -1);
     const int rc = sqlite3_backup_finish(b);
     sqlite3_close(dest);
-    if (rc != SQLITE_OK) throw StorageException("Backup snapshot failed.");
+    if (rc != SQLITE_OK) {
+        fs::remove(snapshot);
+        throw StorageException("Backup snapshot failed.");
+    }
 
     const std::string plain = readFile(snapshot);
     fs::remove(snapshot);
@@ -183,7 +196,7 @@ BackupInfo BackupService::restoreTo(const std::string& backupPath, const std::st
     const Value header = tetl::json::parse(raw.substr(0, nl));
     tetl::Ciphertext c{tetl::fromHex(header.getOptionalString("nonce")), tetl::fromHex(header.getOptionalString("tag")),
                        raw.substr(nl + 1)};
-    writeFileAtomic(targetDbPath, m_key->decrypt(c));
+    writeFileNoClobber(targetDbPath, m_key->decrypt(c));
     return info;
 }
 
@@ -237,6 +250,7 @@ ImportReport BackupService::importCsv(const std::string& csvText, const std::str
                 s.destinationAccountId = f[4];
                 s.memo = f[5];
                 s.idempotencyKey = f[6].empty() ? "" : "import:" + f[6];
+                TransactionEngine::rejectSystemManagedAccounts(s.sourceAccountId, s.destinationAccountId);
                 s.category = "import";
                 if (!m_platform.factory().supports(s.kind)) return makeErr(Error{"type", "unsupported type '" + s.kind + "'"});
                 return s;
@@ -276,7 +290,8 @@ ImportReport BackupService::importCsv(const std::string& csvText, const std::str
 }
 
 std::string BackupService::writeAuditReport(const std::string& actorId) {
-    fs::create_directories(m_dir + "/../reports");
+    const std::string reportsDir = (fs::path(m_dir).parent_path() / "reports").string();
+    securefs::createPrivateDirectories(reportsDir);
     const std::int64_t now = m_platform.clock().nowMillis();
     const auto run = m_platform.integrity().run("full", actorId);
     const auto recon = m_platform.reconciliation().reconcile(now);
@@ -292,7 +307,7 @@ std::string BackupService::writeAuditReport(const std::string& actorId) {
        << "\n- Journal lines: " << recon.journalLines << "\n";
     for (const auto& [cur, total] : recon.currencyTotals) md << "- Sum of balances in " << cur << ": " << total << " (must be 0)\n";
     md << "\n## Overview\n\n```json\n" << overview.serialize() << "\n```\n";
-    const std::string path = m_dir + "/../reports/audit-" + std::to_string(now) + ".md";
+    const std::string path = reportsDir + "/audit-" + std::to_string(now) + ".md";
     writeFileAtomic(path, md.str());
     return fs::weakly_canonical(path).string();
 }

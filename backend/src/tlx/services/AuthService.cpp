@@ -27,12 +27,30 @@ User AuthService::createUser(const std::string& username, const std::string& dis
     return user;
 }
 
-LoginResult AuthService::login(const std::string& username, const std::string& password) {
-    const auto user = m_users->findByUsername(username);
-    // Same message for unknown user and wrong password (no user enumeration).
-    if (!user || !user->active() || !crypto::PasswordHasher::verify(password, user->passwordHash())) {
-        throw AuthenticationException("Invalid username or password.");
+namespace {
+// A real PBKDF2 hash of a throw-away password, computed once, so that
+// verifying against an unknown user costs the same as against a real one.
+const std::string& dummyPasswordHash() {
+    static const std::string h = crypto::PasswordHasher::hash("tlx-timing-equaliser-" + randomHex(8));
+    return h;
+}
+} // namespace
+
+LoginCandidate AuthService::findLoginCandidate(const std::string& username) const {
+    LoginCandidate c;
+    if (!username.empty() && username.size() <= 128) c.user = m_users->findByUsername(username);
+    return c;
+}
+
+std::optional<VerifiedCredentials> AuthService::verifyCredentials(const LoginCandidate& candidate,
+                                                                  const std::string& password) const {
+    const auto& user = candidate.user;
+    // Same outcome and comparable work for unknown user, disabled user and wrong password.
+    if (!user || !user->active()) {
+        (void)crypto::PasswordHasher::verify(password, dummyPasswordHash());
+        return std::nullopt;
     }
+    if (!crypto::PasswordHasher::verify(password, user->passwordHash())) return std::nullopt;
     const crypto::SecureBytes wrapKey =
         crypto::PasswordHasher::deriveKey(password, user->keySalt(), crypto::PasswordHasher::kIterations);
     const crypto::SecureBytes seed = crypto::SecretBox::open(wrapKey, user->sealedSigningKey());
@@ -40,13 +58,32 @@ LoginResult AuthService::login(const std::string& username, const std::string& p
     if (key->publicKeyHex() != user->signingPublicKey()) {
         throw CryptographicException("Stored signing key does not match the registered public key.");
     }
+    VerifiedCredentials v;
+    v.userId = user->id();
+    v.passwordHash = user->passwordHash();
+    v.signingKey = std::move(key);
+    return v;
+}
+
+LoginResult AuthService::login(const std::string& username, const std::string& password) {
+    auto verified = verifyCredentials(findLoginCandidate(username), password);
+    // Same message for unknown user and wrong password (no user enumeration).
+    if (!verified) throw AuthenticationException("Invalid username or password.");
+    return completeLogin(std::move(*verified));
+}
+
+LoginResult AuthService::completeLogin(VerifiedCredentials verified) {
+    const auto user = m_users->findById(verified.userId);
+    if (!user || !user->active() || user->passwordHash() != verified.passwordHash) {
+        throw AuthenticationException("Invalid username or password.");
+    }
     const std::string token = randomHex(32);
     const std::int64_t now = m_clock.nowMillis();
     Session s;
     s.tokenHash = hashToken(token);
     s.userId = user->id();
     s.expiresAtMs = now + kSessionTtlMs;
-    s.signingKey = std::move(key);
+    s.signingKey = std::move(verified.signingKey);
     m_users->purgeExpiredSessions(now);
     m_users->createSession(s.tokenHash, s.userId, now, s.expiresAtMs);
     {

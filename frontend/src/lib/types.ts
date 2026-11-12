@@ -135,6 +135,10 @@ export interface Dispute {
   compensatingTransactionId: string
   openedAtMs: number
   resolvedAtMs: number
+  /** State of the compensating refund/reversal ('' when there is none). */
+  compensationState?: string
+  /** Derived by the server from the compensation's real state. */
+  settlement?: 'awaiting_decision' | 'closed_original_stands' | 'awaiting_compensation' | 'settled' | 'compensation_unsuccessful'
 }
 
 export interface TransactionDetail extends Transaction {
@@ -230,7 +234,13 @@ export interface ActivityEntry {
 
 export interface Overview {
   accounts: number
+  /** Customer accounts only (system, internal and envelope-hold accounts excluded). */
+  customerAccounts?: number
+  /** Sum of customer account balances per currency. */
   aggregateBalanceMinor: Record<string, number>
+  /** Funds reserved for offline devices in envelope hold accounts, per currency. */
+  reservedInEnvelopesMinor?: Record<string, number>
+  internalBalanceMinor?: Record<string, number>
   transactionsByState: Record<string, number>
   transactions: number
   executedVolumeMinor: Record<string, number>
@@ -431,7 +441,7 @@ export interface AnalyticsSummary {
     maxMs: number
     oldestPendingMs: number
   }
-  topAccounts: { accountId: string; volumeMinor: number }[]
+  topAccounts: { accountId: string; currency?: string; volumeMinor: number }[]
 }
 
 export interface DailyPoint {

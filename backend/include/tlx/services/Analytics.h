@@ -86,7 +86,14 @@ public:
     std::map<std::string, std::int64_t> failureReasons() const;
     ApprovalDelayStats approvalDelays() const;
     std::vector<AnomalyFlag> anomalies() const;
-    std::vector<std::pair<std::string, std::int64_t>> topAccountsByVolume(std::size_t n) const;
+    struct AccountVolume {
+        std::string accountId;
+        std::string currency;
+        std::int64_t volumeMinor{0};
+    };
+    // The n most active accounts IN EACH CURRENCY (minor units are only
+    // comparable within one currency), ordered by currency, then volume.
+    std::vector<AccountVolume> topAccountsByVolume(std::size_t n) const;
 
 private:
     Store& m_store;

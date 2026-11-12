@@ -57,6 +57,12 @@ struct TransactionDetail {
 
 class TransactionEngine {
 public:
+    // Rejects user-supplied requests that name an envelope hold account
+    // (HLD-*): those accounts move only through envelope funding, envelope
+    // spends and envelope release, all initiated by SyncService itself.
+    static void rejectSystemManagedAccounts(const std::string& sourceAccountId, const std::string& destinationAccountId);
+    // Ended without moving money: failed, rejected, expired or cancelled.
+    static bool isUnsuccessfulTerminal(TransactionState s) noexcept;
     // Signs a message with the acting user's key; returns signature, sets public key.
     using Signer = std::function<std::string(const std::string& message, std::string& publicKeyOut)>;
     // Reliability testing: invoked at named points inside execution. A hook
@@ -153,7 +159,8 @@ public:
     Account setStatus(const std::string& accountId, const std::string& action, const std::string& actorId);
     Account setLimits(const std::string& accountId, std::optional<Money> perTxn, std::optional<Money> daily,
                       const std::string& actorId);
-    PagedResult<Account> list(PageRequest page, const std::string& kind) const;
+    PagedResult<Account> list(PageRequest page, const std::string& kind, const std::string& status = "",
+                              const std::string& search = "") const;
     AccountDetail detail(const std::string& accountId, PageRequest linesPage) const;
 
 private:

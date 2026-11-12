@@ -18,6 +18,7 @@
 #include "tlx/storage/Repositories.h"
 #include "tlx/storage/Store.h"
 
+#include <algorithm>
 #include <iostream>
 
 namespace tlx {
@@ -168,6 +169,37 @@ Value docJson(const T& d) {   // function template over the DocumentTraits speci
     return DocumentTraits<T>::toJson(d);
 }
 
+// A dispute plus its settlement, derived at read time from the compensating
+// transaction's real state (stored disputes keep their original format):
+//   awaiting_decision            open, no decision yet
+//   closed_original_stands       rejected: the original transaction stands
+//   awaiting_compensation        upheld; the refund/reversal has not executed yet
+//                                (e.g. it is waiting for multi-party approval)
+//   settled                      upheld and the compensation executed
+//   compensation_unsuccessful    upheld, but the compensation was rejected,
+//                                expired, cancelled or failed; no money moved
+//                                and the dispute can be decided again
+Value disputeJson(const Dispute& d, const TransactionStore& txns) {
+    Value o = docJson(d);
+    std::string compState;
+    if (!d.compensatingTransactionId.empty()) {
+        if (const auto comp = txns.find(d.compensatingTransactionId)) compState = toString(comp->state());
+    }
+    std::string settlement = "awaiting_decision";
+    if (d.status == DisputeStatus::Rejected) {
+        settlement = "closed_original_stands";
+    } else if (d.status == DisputeStatus::Upheld) {
+        if (compState.empty() || compState == "completed") settlement = "settled";
+        else if (compState == "failed" || compState == "rejected" || compState == "expired" || compState == "cancelled")
+            settlement = "compensation_unsuccessful";
+        else settlement = "awaiting_compensation";
+    }
+    o.set("compensationState", Value(compState));
+    o.set("settlement", Value(settlement));
+    return o;
+}
+
+
 template <typename T, typename F>
 Value pageJson(const PagedResult<T>& page, F&& toJson) {
     Value o = Value::object();
@@ -255,22 +287,18 @@ Value offlineEventJson(const OfflineEvent& e) {
 } // namespace
 
 // ===========================================================================
-TlxApi::TlxApi(Platform& platform) : m_platform(platform) {
+TlxApi::TlxApi(Platform& platform, LoginRateLimitPolicy loginPolicy)
+    : m_platform(platform), m_loginLimiter(loginPolicy) {
     m_router.setAuthenticator([this](const std::string& token) { return m_platform.auth().authenticate(token); });
     registerRoutes();
 }
 
-HttpResponse TlxApi::handle(const HttpRequest& original) {
-    HttpRequest req = original;
-    const std::string prefix = "/api/v2";
-    req.path = req.path.size() > prefix.size() ? req.path.substr(prefix.size()) : "/";
+namespace {
+// Maps every exception to a JSON error response (TlxApi::handle never throws).
+template <typename F>
+HttpResponse guarded(F&& f) {
     try {
-        std::lock_guard<std::mutex> lock(m_platform.mutex());   // single SQLite writer
-        if (auto res = m_router.dispatch(req)) {
-            res->contentType = res->contentType.empty() ? "application/json; charset=utf-8" : res->contentType;
-            return *res;
-        }
-        return fail(404, "not_found", "Unknown endpoint: " + original.path);
+        return f();
     } catch (const TlxException& e) {
         return fail(e.httpStatus(), e.code(), e.what());   // virtual dispatch on the exception type
     } catch (const tetl::sqlite_error& e) {
@@ -279,11 +307,92 @@ HttpResponse TlxApi::handle(const HttpRequest& original) {
     } catch (const std::runtime_error& e) {
         const std::string msg = e.what();
         if (msg.find("JSON parse error") != std::string::npos) return fail(400, "malformed_json", msg);
+        // Wrong JSON types from the request body (e.g. "amount": 1000 instead of
+        // "1000") are client errors. Amounts are deliberately strings: no
+        // binary floating point ever touches money.
+        if (msg.rfind("field must be a string: ", 0) == 0) {
+            const std::string field = msg.substr(24);
+            return fail(400, "validation_failed",
+                        "Field '" + field + "' must be a JSON string" +
+                            (field == "amount" ? " such as \"1250.50\" (amounts are never JSON numbers)." : "."));
+        }
+        if (msg.rfind("field must be an integer: ", 0) == 0) {
+            return fail(400, "validation_failed", "Field '" + msg.substr(26) + "' must be a whole number.");
+        }
         std::cerr << "[tlx api] " << msg << "\n";
         return fail(500, "internal_error", msg);
     } catch (const std::exception& e) {
         std::cerr << "[tlx api] " << e.what() << "\n";
         return fail(500, "internal_error", e.what());
+    }
+}
+} // namespace
+
+HttpResponse TlxApi::handle(const HttpRequest& original) {
+    HttpRequest req = original;
+    const std::string prefix = "/api/v2";
+    req.path = req.path.size() > prefix.size() ? req.path.substr(prefix.size()) : "/";
+    if (req.method == "POST" && req.path == "/auth/login") return guarded([&] { return login(req); });
+    return guarded([&] {
+        std::lock_guard<std::mutex> lock(m_platform.mutex());   // single SQLite writer
+        if (auto res = m_router.dispatch(req)) {
+            res->contentType = res->contentType.empty() ? "application/json; charset=utf-8" : res->contentType;
+            return *res;
+        }
+        return fail(404, "not_found", "Unknown endpoint: " + original.path);
+    });
+}
+
+HttpResponse TlxApi::login(const HttpRequest& req) {
+    Platform& P = m_platform;
+    Value body;
+    try {
+        body = req.body.empty() ? Value::object() : tetl::json::parse(req.body);
+    } catch (const std::exception&) {
+        throw ValidationException("Request body is not valid JSON.");
+    }
+    if (!body.isObject()) throw ValidationException("Request body must be a JSON object.");
+    const std::string username = body.getOptionalString("username");
+    const std::string password = body.getOptionalString("password");
+    if (username.empty()) throw ValidationException("Field 'username' is required.");
+    if (password.empty()) throw ValidationException("Field 'password' is required.");
+    if (password.size() > 1024) throw ValidationException("Field 'password' is too long.");
+
+    const auto decision = m_loginLimiter.tryBegin(username, P.clock().nowMillis());
+    if (!decision.allowed) {
+        const std::int64_t secs = std::max<std::int64_t>(1, (decision.retryAfterMs + 999) / 1000);
+        HttpResponse r = fail(429, "rate_limited",
+                              "Too many sign-in attempts. Try again in " + std::to_string(secs) + " seconds.");
+        r.headers.emplace_back("Retry-After", std::to_string(secs));
+        return r;
+    }
+    bool settled = false;
+    try {
+        const LoginCandidate candidate = [&] {
+            std::lock_guard<std::mutex> lock(P.mutex());
+            return P.auth().findLoginCandidate(username);
+        }();
+        // PBKDF2 (twice on success) WITHOUT the platform mutex: other requests keep flowing.
+        auto verified = P.auth().verifyCredentials(candidate, password);
+        if (!verified) {
+            m_loginLimiter.recordFailure(username, P.clock().nowMillis());
+            settled = true;
+            throw AuthenticationException("Invalid username or password.");
+        }
+        const LoginResult res = [&] {
+            std::lock_guard<std::mutex> lock(P.mutex());
+            return P.auth().completeLogin(std::move(*verified));
+        }();
+        m_loginLimiter.recordSuccess(username, P.clock().nowMillis());
+        settled = true;
+        Value o = Value::object();
+        o.set("token", Value(res.token));
+        o.set("expiresAt", iso(res.expiresAtMs));
+        o.set("user", userJson(res.user, true));
+        return ok(o);
+    } catch (...) {
+        if (!settled) m_loginLimiter.recordFailure(username, P.clock().nowMillis());
+        throw;
     }
 }
 
@@ -293,7 +402,7 @@ void TlxApi::registerRoutes() {
     using Ctx = RouteContext;
 
     // ---------------------------------------------------------------- health
-    R.add("GET", "/health", [&P](Ctx&) {
+    R.add("GET", "/health", [&P, this](Ctx&) {
         Value o = Value::object();
         o.set("status", Value("ok"));
         o.set("product", Value("TrustLedger X"));
@@ -304,18 +413,12 @@ void TlxApi::registerRoutes() {
         o.set("witnessQuorum", Value(static_cast<std::int64_t>(P.witnesses().quorum())));
         o.set("sandbox", Value(P.config().sandbox));
         o.set("deviceAttackSimulation", Value(P.config().sandbox || P.config().allowDeviceAttackSimulation));
+        o.set("legacyLogger", Value(m_legacyLogger.load()));
         return ok(o);
     });
 
     // ------------------------------------------------------------------ auth
-    R.add("POST", "/auth/login", [&P](Ctx& c) {
-        const auto res = P.auth().login(requireStr(c, "username"), requireStr(c, "password"));
-        Value o = Value::object();
-        o.set("token", Value(res.token));
-        o.set("expiresAt", iso(res.expiresAtMs));
-        o.set("user", userJson(res.user, true));
-        return ok(o);
-    });
+    // POST /auth/login is handled by TlxApi::login (rate limited, PBKDF2 outside the mutex).
     R.addAuthenticated("POST", "/auth/logout", [&P](Ctx& c) {
         P.auth().logout(c.token);
         return ok(Value(true));
@@ -376,7 +479,7 @@ void TlxApi::registerRoutes() {
 
     // -------------------------------------------------------------- accounts
     R.addProtected("GET", "/accounts", Permission::ViewTransactions, [&P](Ctx& c) {
-        return ok(pageJson(P.accounts().list(pageOf(c), c.query("kind")), accountJson));
+        return ok(pageJson(P.accounts().list(pageOf(c), c.query("kind"), c.query("status"), c.query("q")), accountJson));
     });
     R.addProtected("POST", "/accounts", Permission::OpenAccount, [&P](Ctx& c) {
         AccountKind kind = AccountKind::Customer;
@@ -426,6 +529,7 @@ void TlxApi::registerRoutes() {
     });
     R.addProtected("POST", "/transactions", Permission::CreateTransaction, [&P](Ctx& c) {
         TransactionSpec spec = TransactionFactory::specFromJson(c.body, c.actor().id());
+        TransactionEngine::rejectSystemManagedAccounts(spec.sourceAccountId, spec.destinationAccountId);
         const auto hdr = c.request.headers.find("idempotency-key");
         if (spec.idempotencyKey.empty() && hdr != c.request.headers.end()) spec.idempotencyKey = hdr->second;
         auto res = P.engine().submit(spec, c.actor().id());
@@ -451,7 +555,8 @@ void TlxApi::registerRoutes() {
         for (const auto& t : d.compensations) comps.pushBack(txnJson(*t));
         o.set("compensations", std::move(comps));
         Value disputes = Value::array();
-        for (const auto& ds : d.disputes) disputes.pushBack(docJson(ds));
+        const TransactionStore txnStore(P.store(), P.factory());
+        for (const auto& ds : d.disputes) disputes.pushBack(disputeJson(ds, txnStore));
         o.set("disputes", std::move(disputes));
         Value next = Value::array();
         for (auto s : d.nextStates) next.pushBack(Value(toString(s)));
@@ -573,12 +678,15 @@ void TlxApi::registerRoutes() {
         return ok(Value(true));
     });
     R.addProtected("GET", "/disputes", Permission::ViewTransactions, [&P](Ctx& c) {
-        return ok(pageJson(P.engine().disputes(pageOf(c), c.query("status")), [](const Dispute& d) { return docJson(d); }));
+        const TransactionStore txnStore(P.store(), P.factory());
+        return ok(pageJson(P.engine().disputes(pageOf(c), c.query("status")),
+                           [&txnStore](const Dispute& d) { return disputeJson(d, txnStore); }));
     });
     R.addProtected("POST", "/disputes/:id/resolve", Permission::ManageDisputes, [&P](Ctx& c) {
         const Value* up = c.body.find("upheld");
         if (!up) throw ValidationException("Field 'upheld' is required.");
-        return ok(docJson(P.engine().resolveDispute(c.param("id"), c.actor().id(), up->asBool(), requireStr(c, "resolution"))));
+        const Dispute d = P.engine().resolveDispute(c.param("id"), c.actor().id(), up->asBool(), requireStr(c, "resolution"));
+        return ok(disputeJson(d, TransactionStore(P.store(), P.factory())));
     });
 
     // -------------------------------------------------------------- integrity
@@ -861,10 +969,11 @@ void TlxApi::registerRoutes() {
         delays.set("oldestPendingMs", Value(d.oldestPendingMs));
         o.set("approvalDelays", std::move(delays));
         Value top = Value::array();
-        for (const auto& [acc, vol] : P.analytics().topAccountsByVolume(8)) {
+        for (const auto& a : P.analytics().topAccountsByVolume(8)) {
             Value t = Value::object();
-            t.set("accountId", Value(acc));
-            t.set("volumeMinor", Value(vol));
+            t.set("accountId", Value(a.accountId));
+            t.set("currency", Value(a.currency));
+            t.set("volumeMinor", Value(a.volumeMinor));
             top.pushBack(std::move(t));
         }
         o.set("topAccounts", std::move(top));
@@ -905,10 +1014,23 @@ void TlxApi::registerRoutes() {
         }));
     });
     R.addAuthenticated("GET", "/notifications", [&P](Ctx& c) {
+        // Newest first, at most 25 per role. A notice that asks for action
+        // ("needs approval", "ready to execute") is shown only while its
+        // transaction is still in that state.
         Value arr = Value::array();
         DocumentRepository<Notification> repo(P.store());
+        TransactionStore txns(P.store(), P.factory());
         for (Role r : c.actor().roles()) {
-            for (const auto& n : repo.list(PageRequest{1, 25}, "", toString(r)).items) arr.pushBack(docJson(n));
+            std::size_t shown = 0;
+            for (const auto& n : repo.list(PageRequest{1, 100}, "", toString(r)).items) {
+                if (shown == 25) break;
+                if (!n.actionableWhile.empty()) {
+                    const auto t = txns.find(n.subjectId);
+                    if (!t || toString(t->state()) != n.actionableWhile) continue;
+                }
+                arr.pushBack(docJson(n));
+                ++shown;
+            }
         }
         return ok(arr);
     });

@@ -345,6 +345,7 @@ Value DocumentTraits<Notification>::toJson(const Notification& d) {
     o.set("subjectId", Value(d.subjectId));
     o.set("createdAtMs", Value(d.createdAtMs));
     o.set("read", Value(d.read));
+    o.set("actionableWhile", Value(d.actionableWhile));
     return o;
 }
 Notification DocumentTraits<Notification>::fromJson(const Value& v) {
@@ -355,6 +356,18 @@ Notification DocumentTraits<Notification>::fromJson(const Value& v) {
     d.subjectId = str(v, "subjectId");
     d.createdAtMs = num(v, "createdAtMs");
     d.read = flag(v, "read");
+    d.actionableWhile = str(v, "actionableWhile");
+    if (!v.has("actionableWhile")) {
+        // Notices stored before this field existed: derive it from the fixed
+        // wording the notification service has always used.
+        const std::string approvalSuffix = "approval(s).";
+        if (d.message.size() >= approvalSuffix.size() &&
+            d.message.compare(d.message.size() - approvalSuffix.size(), approvalSuffix.size(), approvalSuffix) == 0) {
+            d.actionableWhile = "pending_approval";
+        } else if (d.message.rfind("Approved and ready to execute", 0) == 0) {
+            d.actionableWhile = "approved";
+        }
+    }
     return d;
 }
 

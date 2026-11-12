@@ -105,6 +105,7 @@ add_library(tetl_core STATIC
     src/services/AnalyticsService.cpp
     src/services/LegacyImporter.cpp
     src/api/HttpServer.cpp
+    src/api/StaticFiles.cpp
     src/api/ApiRoutes.cpp
 )
 target_link_libraries(tetl_core PUBLIC tetl_util Threads::Threads)
@@ -172,5 +173,10 @@ if(TLX_TEST_SOURCES)
     target_include_directories(tlx-tests PRIVATE tests)
     target_link_libraries(tlx-tests PRIVATE tlx_platform)
     tlx_target_defaults(tlx-tests)
+    if(TARGET tlx)
+        # Hosting tests drive the real CLI (seed-demo --public-demo) in temp dirs.
+        add_dependencies(tlx-tests tlx)
+        target_compile_definitions(tlx-tests PRIVATE TLX_CLI_PATH="$<TARGET_FILE:tlx>")
+    endif()
     add_test(NAME tlx-tests COMMAND tlx-tests)
 endif()

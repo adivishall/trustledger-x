@@ -89,7 +89,10 @@ TLX_TEST(result_template_and_void_specialization) {
     Result<int> e = makeErr(Error{"x", "failure"});
     CHECK(!e.ok());
     CHECK_EQ(e.valueOr(7), 7);
-    CHECK_EQ(e.map([](const int& v) { return v + 1; }).error().message, std::string("failure"));
+    // Keep the mapped Result alive: CHECK_EQ binds a reference to its argument,
+    // and error() returns a reference into the Result (ASan: stack-use-after-scope).
+    const auto mappedErr = e.map([](const int& v) { return v + 1; });
+    CHECK_EQ(mappedErr.error().message, std::string("failure"));
     CHECK_THROWS_AS(e.value(), std::logic_error);
     Result<void> v;
     CHECK(v.ok());

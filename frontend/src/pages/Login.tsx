@@ -36,7 +36,7 @@ export default function Login() {
           <p className="mt-4 text-slate-300">Double-entry execution, signed multi-party approvals, witness-anchored integrity and
             offline device reconciliation in one ledger.</p>
           <ul className="mt-8 space-y-4 text-sm text-slate-300">
-            <li className="flex gap-3"><ShieldCheck className="h-5 w-5 shrink-0 text-teal-400" />Hash-chained events anchored by an independent witness</li>
+            <li className="flex gap-3"><ShieldCheck className="h-5 w-5 shrink-0 text-teal-400" />Hash-chained events anchored by signed witness checkpoints</li>
             <li className="flex gap-3"><Fingerprint className="h-5 w-5 shrink-0 text-teal-400" />Approvals signed with each approver's Ed25519 key</li>
             <li className="flex gap-3"><Link2 className="h-5 w-5 shrink-0 text-teal-400" />Evidence packages verifiable without database access</li>
           </ul>

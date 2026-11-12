@@ -4,6 +4,7 @@
 #include "services/EncryptionManager.h"
 #include "tlx/core/Clock.h"
 #include "tlx/core/Errors.h"
+#include "tlx/core/SecureFiles.h"
 #include "util/Hex.h"
 
 #include <openssl/crypto.h>
@@ -91,20 +92,27 @@ Ed25519KeyPair Ed25519KeyPair::loadFromFile(const std::string& path) {
     std::string hex;
     std::getline(in, hex);
     while (!hex.empty() && (hex.back() == '\n' || hex.back() == '\r' || hex.back() == ' ')) hex.pop_back();
+    if (!securefs::isHex64(hex)) {
+        OPENSSL_cleanse(hex.data(), hex.size());
+        throw CryptographicException("Key file " + path + " is malformed (expected 64 hex characters).");
+    }
     Ed25519KeyPair kp = fromPrivateHex(hex);
     OPENSSL_cleanse(hex.data(), hex.size());
     return kp;
 }
 
 void Ed25519KeyPair::saveToFile(const std::string& path) const {
-    {
-        std::ofstream out(path, std::ios::trunc);
-        if (!out) throw CryptographicException("Cannot write key file: " + path);
-        const SecureBytes seed = privateSeed();
-        out << tetl::toHex(seed.bytes()) << "\n";
-        if (!out) throw CryptographicException("Failed writing key file: " + path);
+    // Exclusive create with mode 0600 from the first byte: an existing key
+    // file is never overwritten (StorageException instead).
+    const SecureBytes seed = privateSeed();
+    std::string hex = tetl::toHex(seed.bytes()) + "\n";
+    try {
+        securefs::writeNewPrivateFile(path, hex);
+    } catch (...) {
+        OPENSSL_cleanse(hex.data(), hex.size());
+        throw;
     }
-    ::chmod(path.c_str(), 0600);
+    OPENSSL_cleanse(hex.data(), hex.size());
 }
 
 std::string Ed25519KeyPair::publicKeyHex() const {

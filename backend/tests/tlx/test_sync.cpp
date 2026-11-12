@@ -156,6 +156,15 @@ TLX_TEST(device_equivocation_is_proven_and_device_suspended) {
     const auto c = sync.conflicts(PageRequest{1, 5}, "open").items.front();
     CHECK_EQ(c.type, std::string("equivocation"));
     CHECK(c.evidence.find("secondSignature") != std::string::npos);
+    // Regression: the held second event is listed with its amount and a readable detail.
+    bool listed = false;
+    for (const auto& ev : sync.serverEvents(dev.id)) {
+        if (ev.getOptionalString("status") == "equivocation") {
+            listed = ev.find("amountMinor")->asInt() == 900000 &&
+                     ev.getOptionalString("detail").find("held as proof") != std::string::npos;
+        }
+    }
+    CHECK(listed);
     sync.resolveConflict(c.id, {}, "Device wiped and re-keyed", env.op);
     CHECK_EQ(sync.reinstate(dev.id, env.op).status, std::string("offline"));
 }

@@ -4,6 +4,7 @@
 #include "repositories/Database.h"
 #include "tlx/core/Clock.h"
 #include "tlx/core/Errors.h"
+#include "tlx/core/SecureFiles.h"
 #include "tlx/services/TransactionEngine.h"
 #include "tlx/storage/Repositories.h"
 #include "tlx/storage/Store.h"
@@ -32,16 +33,24 @@ std::string OfflineEvent::computeHash(const std::string& prevHash, const std::st
 // ===========================================================================
 // DeviceNode (simulated field device)
 // ===========================================================================
-DeviceNode::DeviceNode(const std::string& directory, const std::string& deviceId) : m_id(deviceId), m_dir(directory) {
-    fs::create_directories(m_dir);
+DeviceNode::DeviceNode(const std::string& directory, const std::string& deviceId, bool allowCreate)
+    : m_id(deviceId), m_dir(directory) {
     const std::string keyPath = m_dir + "/" + m_id + ".key";
+    const std::string dbPath = m_dir + "/" + m_id + ".sqlite";
+    if (allowCreate) {
+        securefs::createPrivateDirectories(m_dir);
+    } else if (!fs::exists(keyPath) || !fs::exists(dbPath)) {
+        throw StorageException("Required device state missing for " + m_id + " in " + m_dir +
+                               " (key and/or log); TLX_REQUIRE_EXISTING_KEYS=1 forbids generating a replacement.");
+    }
     if (fs::exists(keyPath)) {
         m_key = std::make_unique<crypto::Ed25519KeyPair>(crypto::Ed25519KeyPair::loadFromFile(keyPath));
     } else {
         m_key = std::make_unique<crypto::Ed25519KeyPair>(crypto::Ed25519KeyPair::generate());
-        m_key->saveToFile(keyPath);
+        m_key->saveToFile(keyPath);   // exclusive create, 0600
     }
-    m_db = std::make_unique<tetl::Database>(m_dir + "/" + m_id + ".sqlite");
+    securefs::ensurePrivateFile(dbPath);   // SQLite then keeps 0600 for -wal/-shm too
+    m_db = std::make_unique<tetl::Database>(dbPath);
     m_db->exec(R"SQL(
         CREATE TABLE IF NOT EXISTS device_log (
             seq INTEGER NOT NULL, event_id TEXT NOT NULL UNIQUE, prev_hash TEXT NOT NULL, hash TEXT NOT NULL,
@@ -275,9 +284,10 @@ std::size_t DeviceNode::applyReceipt(const std::string& receiptJson, const std::
 // SyncService
 // ===========================================================================
 SyncService::SyncService(Store& store, const Clock& clock, TransactionEngine& engine, AccountService& accounts,
-                         DomainEventBus& bus, const crypto::Ed25519KeyPair& orgKey, std::string devicesDir)
+                         DomainEventBus& bus, const crypto::Ed25519KeyPair& orgKey, std::string devicesDir,
+                         bool requireExistingDeviceState)
     : m_store(store), m_clock(clock), m_engine(engine), m_accounts(accounts), m_bus(bus), m_orgKey(orgKey),
-      m_devicesDir(std::move(devicesDir)), m_devices(store), m_envelopes(store), m_conflicts(store), m_sessions(store) {}
+      m_devicesDir(std::move(devicesDir)), m_requireExisting(requireExistingDeviceState), m_devices(store), m_envelopes(store), m_conflicts(store), m_sessions(store) {}
 
 SyncService::~SyncService() = default;
 
@@ -290,7 +300,11 @@ DeviceRecord SyncService::requireDevice(const std::string& deviceId) const {
 DeviceNode& SyncService::node(const std::string& deviceId) {
     requireDevice(deviceId);
     auto it = m_nodes.find(deviceId);
-    if (it == m_nodes.end()) it = m_nodes.emplace(deviceId, std::make_unique<DeviceNode>(m_devicesDir, deviceId)).first;
+    // Re-opening a REGISTERED device: in fail-closed mode its key and log must
+    // exist (a regenerated key would silently change the device identity).
+    if (it == m_nodes.end()) {
+        it = m_nodes.emplace(deviceId, std::make_unique<DeviceNode>(m_devicesDir, deviceId, !m_requireExisting)).first;
+    }
     return *it->second;
 }
 
@@ -430,6 +444,11 @@ SpendingEnvelope SyncService::releaseEnvelope(const std::string& envelopeId, con
         spec.memo = "Release of envelope " + env->id;
         spec.idempotencyKey = "envelope-release:" + env->id;
         auto r = m_engine.submit(spec, actorId, true);
+        if (r.txn->state() != TransactionState::Completed) {
+            // Never record a release that did not return the money.
+            throw TransactionException("Releasing envelope " + env->id + " failed (" + r.txn->id() + ": " +
+                                       r.txn->failureReason() + "); the envelope stays active.");
+        }
         env->releaseTxnId = r.txn->id();
     }
     env->status = "released";
@@ -450,6 +469,7 @@ std::vector<SpendingEnvelope> SyncService::envelopes(const std::string& deviceId
 }
 
 OfflineEvent SyncService::recordOffline(const std::string& deviceId, const DeviceNode::Spend& spend) {
+    TransactionEngine::rejectSystemManagedAccounts(spend.sourceAccountId, spend.destinationAccountId);
     const auto d = requireDevice(deviceId);
     if (d.status == "suspended") throw StateTransitionException("Device is suspended.");
     return node(deviceId).record(spend, m_clock.nowMillis());
@@ -575,7 +595,13 @@ SyncSession SyncService::synchronize(const std::string& deviceId, const std::str
             m_devices.put(device, uow.now());
             insertOfflineRow(m_store, deviceId, OfflineEvent{e.deviceSeq, e.eventId, e.prevHash, e.hash, e.payload,
                                                              e.signature, e.recordedAtMs, ""},
-                             uow.now(), "equivocation", "", c.id);
+                             uow.now(), "equivocation", "", [&] {
+                                 Value d = Value::object();
+                                 d.set("detail", Value("second signed event for sequence #" + std::to_string(e.deviceSeq) +
+                                                       "; held as proof, not applied"));
+                                 d.set("conflictId", Value(c.id));
+                                 return d.serialize();
+                             }());
             Value p = Value::object();
             p.set("conflictId", Value(c.id));
             p.set("deviceId", Value(deviceId));
@@ -793,8 +819,14 @@ std::vector<Value> SyncService::serverEvents(const std::string& deviceId) const 
         o.set("hash", Value(st.columnText(2)));
         o.set("status", Value(st.columnText(3)));
         o.set("txnId", Value(st.columnText(4)));
+        // The detail column is JSON ({"detail": ...}); rows written by older
+        // versions for equivocations hold a bare conflict id instead.
         try {
             o.set("detail", Value(tetl::json::parse(st.columnText(5)).getOptionalString("detail")));
+        } catch (const std::exception&) {
+            o.set("detail", Value(st.columnText(5)));
+        }
+        try {
             const Value pl = tetl::json::parse(st.columnText(7));
             o.set("kind", Value(pl.getOptionalString("kind")));
             o.set("amountMinor", Value(num(pl, "amountMinor")));
@@ -803,7 +835,7 @@ std::vector<Value> SyncService::serverEvents(const std::string& deviceId) const 
             o.set("destination", Value(pl.getOptionalString("destination")));
             o.set("envelopeId", Value(pl.getOptionalString("envelopeId")));
         } catch (const std::exception&) {
-            o.set("detail", Value("unparseable"));
+            o.set("detail", Value("payload unparseable"));
         }
         o.set("receivedAtMs", Value(st.columnInt(6)));
         out.push_back(std::move(o));

@@ -346,8 +346,10 @@ Incident ForensicLab::buildIncident(const VerificationRun& run, const std::strin
                                     categories.count("checkpoint_root_mismatch");
     if (witnessContradiction) {
         inc.evidenceStrength = "strong";
-        inc.evidenceRationale = "An independently held witness signature contradicts the current ledger; the ledger "
-                                "host alone cannot produce this disagreement legitimately.";
+        inc.evidenceRationale = "A witness signature contradicts the current ledger; legitimate operation never produces "
+                                "this disagreement. The finding is only as independent as the witness: one whose key "
+                                "and log live on the same machine as the ledger cannot stop an attacker who controls "
+                                "that machine.";
     } else if (signatureContradiction) {
         inc.evidenceStrength = "strong";
         inc.evidenceRationale = "A cryptographic signature or authentication tag fails verification.";

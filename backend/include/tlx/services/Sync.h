@@ -90,7 +90,9 @@ struct DeviceManifest {
 // ---------------------------------------------------------------------------
 class DeviceNode {
 public:
-    DeviceNode(const std::string& directory, const std::string& deviceId);
+    // allowCreate = false: the device key and log must already exist
+    // (TLX_REQUIRE_EXISTING_KEYS=1); nothing is generated.
+    DeviceNode(const std::string& directory, const std::string& deviceId, bool allowCreate = true);
     ~DeviceNode();
     DeviceNode(const DeviceNode&) = delete;
     DeviceNode& operator=(const DeviceNode&) = delete;
@@ -140,7 +142,8 @@ private:
 class SyncService {
 public:
     SyncService(Store& store, const Clock& clock, TransactionEngine& engine, AccountService& accounts,
-                DomainEventBus& bus, const crypto::Ed25519KeyPair& orgKey, std::string devicesDir);
+                DomainEventBus& bus, const crypto::Ed25519KeyPair& orgKey, std::string devicesDir,
+                bool requireExistingDeviceState = false);
     ~SyncService();
 
     DeviceRecord provisionDevice(const std::string& name, const std::string& actorId);   // simulated device
@@ -180,6 +183,7 @@ private:
     DomainEventBus& m_bus;
     const crypto::Ed25519KeyPair& m_orgKey;
     std::string m_devicesDir;
+    bool m_requireExisting{false};   // TLX_REQUIRE_EXISTING_KEYS=1: never regenerate a registered device
     std::map<std::string, std::unique_ptr<DeviceNode>> m_nodes;
     mutable DocumentRepository<DeviceRecord> m_devices;
     mutable DocumentRepository<SpendingEnvelope> m_envelopes;
