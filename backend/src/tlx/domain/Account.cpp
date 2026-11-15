@@ -37,7 +37,7 @@ Account Account::restore(std::string id, std::string holderName, Currency curren
 
 void Account::freeze() {
     if (m_status != AccountStatus::Active) throw StateTransitionException("Only active accounts can be frozen.");
-    if (m_kind == AccountKind::External) throw ValidationException("System accounts cannot be frozen.");
+    if (isSystemManaged()) throw ValidationException("System accounts cannot be frozen.");
     m_status = AccountStatus::Frozen;
 }
 
@@ -49,7 +49,7 @@ void Account::unfreeze() {
 void Account::close() {
     if (m_status == AccountStatus::Closed) throw StateTransitionException("Account is already closed.");
     if (!m_balance.isZero()) throw ValidationException("Only accounts with a zero balance can be closed.");
-    if (m_kind == AccountKind::External) throw ValidationException("System accounts cannot be closed.");
+    if (isSystemManaged()) throw ValidationException("System accounts cannot be closed.");
     m_status = AccountStatus::Closed;
 }
 

@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { ArrowLeft, CheckCircle2, Plus, Snowflake, Wallet, XCircle } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { ArrowLeft, CheckCircle2, Plus, Search, Snowflake, Wallet, XCircle } from 'lucide-react'
 import { Amount, Badge, Button, Card, EmptyState, ErrorBanner, Field, Input, KV, Modal, Notice, PageHeader, Pager, Select,
   Skeleton, StatusPill, Table, Td, Th } from '../components/ui.tsx'
 import { tlx } from '../lib/client.ts'
@@ -13,32 +13,51 @@ export default function Accounts({ selectedId }: { selectedId?: string }) {
 function AccountList() {
   const { can } = useSession()
   const [kind, setKind] = useState('customer')
+  const [status, setStatus] = useState('')
+  const [text, setText] = useState('')
+  const [q, setQ] = useState('')
   const [page, setPage] = useState(1)
   const [open, setOpen] = useState(false)
-  const list = useAsync(() => tlx.accounts(page, kind), [page, kind])
+  // Debounced search: names are decrypted server-side, so avoid a request per keystroke.
+  useEffect(() => { const t = setTimeout(() => { setQ(text.trim()); setPage(1) }, 300); return () => clearTimeout(t) }, [text])
+  const list = useAsync(() => tlx.accounts(page, kind, status, q), [page, kind, status, q])
+  const filtered = !!(q || status)
   return (
     <>
       <PageHeader title="Accounts" description="Balances are only ever changed by balanced double-entry journals. External accounts represent money entering or leaving the system, so every currency sums to zero."
         actions={can('open_account') && <Button variant="primary" icon={<Plus className="h-4 w-4" />} onClick={() => setOpen(true)}>Open account</Button>} />
       <Card padded={false}>
         <div className="flex flex-wrap gap-3 border-b border-slate-100 p-4">
-          <Select aria-label="Account kind" className="max-w-xs" value={kind} onChange={e => { setKind(e.target.value); setPage(1) }}>
+          <div className="relative w-full max-w-xs">
+            <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" aria-hidden />
+            <Input aria-label="Search accounts by holder or ID" placeholder="Search holder or account ID…" className="pl-8"
+              value={text} onChange={e => setText(e.target.value)} maxLength={100} />
+          </div>
+          <Select aria-label="Account kind" className="max-w-[13rem]" value={kind} onChange={e => { setKind(e.target.value); setPage(1) }}>
             <option value="customer">Customer accounts</option>
-            <option value="internal">Internal (envelope holds)</option>
+            <option value="internal">Internal and envelope holds</option>
             <option value="external">External (system)</option>
-            <option value="">All</option>
+            <option value="">All kinds</option>
+          </Select>
+          <Select aria-label="Account status" className="max-w-[10rem]" value={status} onChange={e => { setStatus(e.target.value); setPage(1) }}>
+            <option value="">Any status</option>
+            <option value="active">Active</option>
+            <option value="frozen">Frozen</option>
+            <option value="closed">Closed</option>
           </Select>
         </div>
         <ErrorBanner message={list.error} onRetry={list.reload} />
         {!list.data ? <div className="p-5"><Skeleton rows={6} /></div> : list.data.items.length === 0
-          ? <EmptyState icon={<Wallet className="h-5 w-5" />} title="No accounts yet">Open an account to start recording transactions.</EmptyState>
+          ? (filtered
+            ? <EmptyState icon={<Search className="h-5 w-5" />} title="No matching accounts">Try a different name, ID or status.</EmptyState>
+            : <EmptyState icon={<Wallet className="h-5 w-5" />} title="No accounts yet">Open an account to start recording transactions.</EmptyState>)
           : <>
             <Table caption="Accounts">
               <thead><tr><Th>Account</Th><Th>Kind</Th><Th>Status</Th><Th>Limits</Th><Th className="text-right">Balance</Th></tr></thead>
               <tbody>
                 {list.data.items.map(a => (
                   <tr key={a.id} className="cursor-pointer hover:bg-slate-50" onClick={() => go(`/accounts/${a.id}`)}>
-                    <Td><span className="font-medium text-slate-900">{a.holderName}</span><span className="block font-mono text-xs text-slate-500">{a.id}</span></Td>
+                    <Td><a href={`#/accounts/${a.id}`} onClick={e => e.stopPropagation()} className="font-medium text-slate-900 hover:text-teal-800 hover:underline">{a.holderName}</a><span className="block font-mono text-xs text-slate-500">{a.id}</span></Td>
                     <Td><Badge>{titleCase(a.kind)}</Badge></Td>
                     <Td><StatusPill value={a.status} /></Td>
                     <Td className="text-xs text-slate-500">{a.perTransactionLimit ? `${a.perTransactionLimit.display}/txn` : '—'}{a.dailyDebitLimit ? ` · ${a.dailyDebitLimit.display}/day` : ''}</Td>
@@ -82,20 +101,27 @@ function AccountView({ id }: { id: string }) {
   const [page, setPage] = useState(1)
   const d = useAsync(() => tlx.account(id, page), [id, page])
   const [limits, setLimits] = useState<{ per: string; daily: string } | null>(null)
+  const [confirm, setConfirm] = useState<'freeze' | 'close' | null>(null)
   const { busy, run } = useAction()
   if (!d.data) return d.error ? <ErrorBanner message={d.error} onRetry={d.reload} /> : <Card><Skeleton rows={8} /></Card>
   const a = d.data
-  const action = (act: 'freeze' | 'unfreeze' | 'close') => void run(() => tlx.accountStatus(a.id, act), `Account ${act === 'close' ? 'closed' : act + 'd'}.`).then(d.reload)
+  const action = (act: 'freeze' | 'unfreeze' | 'close') => void run(() => tlx.accountStatus(a.id, act), { freeze: 'Account frozen — debits are blocked.', unfreeze: 'Account unfrozen — debits allowed again.', close: 'Account closed.' }[act])
+    .then(r => { setConfirm(null); if (r) d.reload() })
+  const isHold = a.kind === 'internal' && a.id.startsWith('HLD-')
   return (
     <>
       <a href="#/accounts" className="mb-3 inline-flex items-center gap-1 text-sm text-slate-600 hover:text-slate-900"><ArrowLeft className="h-4 w-4" />All accounts</a>
       <PageHeader title={a.holderName} description={`${a.id} · ${titleCase(a.kind)} account · opened ${formatDate(a.createdAt)}`}
         actions={can('manage_accounts') && a.kind === 'customer' && <>
-          {a.status === 'active' && <Button icon={<Snowflake className="h-4 w-4" />} busy={busy} onClick={() => action('freeze')}>Freeze</Button>}
+          {a.status === 'active' && <Button icon={<Snowflake className="h-4 w-4" />} busy={busy} onClick={() => setConfirm('freeze')}>Freeze</Button>}
           {a.status === 'frozen' && <Button busy={busy} onClick={() => action('unfreeze')}>Unfreeze</Button>}
           <Button onClick={() => setLimits({ per: a.perTransactionLimit?.decimal ?? '', daily: a.dailyDebitLimit?.decimal ?? '' })}>Limits</Button>
-          {a.status !== 'closed' && <Button variant="danger" busy={busy} onClick={() => action('close')}>Close</Button>}
+          {a.status !== 'closed' && <Button variant="danger" busy={busy} onClick={() => setConfirm('close')}>Close</Button>}
         </>} />
+      {isHold && <div className="mb-5"><Notice tone="info">Envelope hold account: it holds funds reserved for an offline device. Only envelope funding,
+        envelope-covered offline spends and envelope release move money here; it cannot be used, frozen or closed directly.</Notice></div>}
+      {a.kind === 'external' && <div className="mb-5"><Notice tone="info">External system account: money entering or leaving the ledger in {a.currency}. Its balance is the
+        negative of everything held inside, so each currency sums to zero.</Notice></div>}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
         <Card title="Balance">
           <Amount value={a.balance} className="text-3xl font-semibold text-slate-900" />
@@ -124,6 +150,16 @@ function AccountView({ id }: { id: string }) {
           </>}
         </Card>
       </div>
+      <Modal open={!!confirm} onClose={() => setConfirm(null)} title={confirm === 'close' ? 'Close this account?' : 'Freeze this account?'}
+        footer={<><Button onClick={() => setConfirm(null)}>Cancel</Button>
+          <Button variant={confirm === 'close' ? 'danger' : 'primary'} busy={busy} onClick={() => confirm && action(confirm)}>
+            {confirm === 'close' ? 'Close account' : 'Freeze account'}</Button></>}>
+        {confirm === 'close'
+          ? <p className="text-sm text-slate-700">Closing <strong>{a.holderName}</strong> ({a.id}) is permanent: a closed account can never be reopened or receive funds.
+            Only accounts with a zero balance can be closed. The action is recorded in the hash chain.</p>
+          : <p className="text-sm text-slate-700">While <strong>{a.holderName}</strong> is frozen, debits and outgoing transfers fail; incoming credits are still accepted.
+            You can unfreeze it at any time. The action is recorded in the hash chain.</p>}
+      </Modal>
       {limits && (
         <Modal open onClose={() => setLimits(null)} title="Transaction limits"
           footer={<><Button onClick={() => setLimits(null)}>Cancel</Button><Button variant="primary" busy={busy}

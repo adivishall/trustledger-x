@@ -36,8 +36,8 @@ function TransactionList() {
       <PageHeader title="Transactions" description="Every financial event with its lifecycle state. Completed records are never edited — refunds and reversals are new, linked transactions."
         actions={can('create_transaction') && <Button variant="primary" icon={<Plus className="h-4 w-4" />} onClick={() => setCreating(true)}>New transaction</Button>} />
       <Card padded={false}>
-        <div className="grid grid-cols-1 gap-3 border-b border-slate-100 p-4 sm:grid-cols-3 xl:grid-cols-6">
-          <Input aria-label="Search by transaction id" placeholder="Search ID…" value={filter.search} onChange={e => set('search')(e.target.value)} />
+        <div className="grid grid-cols-2 gap-3 border-b border-slate-100 p-4 sm:grid-cols-3 xl:grid-cols-6">
+          <Input className="col-span-2 sm:col-span-1" aria-label="Search by transaction id" placeholder="Search transaction ID…" value={filter.search} onChange={e => set('search')(e.target.value)} />
           <Select aria-label="Filter by state" value={filter.state} onChange={e => set('state')(e.target.value)}>
             <option value="">All states</option>
             {['pending_approval', 'approved', 'scheduled', 'completed', 'failed', 'rejected', 'expired', 'cancelled', 'disputed', 'reversed'].map(s =>
@@ -47,9 +47,13 @@ function TransactionList() {
             <option value="">All types</option>
             {['credit', 'debit', 'transfer', 'refund', 'reversal'].map(k => <option key={k} value={k}>{titleCase(k)}</option>)}
           </Select>
-          <Input aria-label="Account id" placeholder="Account ID" value={filter.account} onChange={e => set('account')(e.target.value)} />
-          <Input aria-label="From date" type="date" value={filter.from} onChange={e => set('from')(e.target.value)} />
-          <Input aria-label="To date" type="date" value={filter.to} onChange={e => set('to')(e.target.value)} />
+          <Input className="col-span-2 sm:col-span-1" aria-label="Account id" placeholder="Account ID" value={filter.account} onChange={e => set('account')(e.target.value)} />
+          <label className="col-span-2 flex items-center gap-2 text-xs font-medium text-slate-500 sm:col-span-1"><span className="w-9 shrink-0">From</span>
+            <Input className="min-w-0 flex-1" aria-label="From date" type="date" value={filter.from} onChange={e => set('from')(e.target.value)} />
+          </label>
+          <label className="col-span-2 flex items-center gap-2 text-xs font-medium text-slate-500 sm:col-span-1"><span className="w-9 shrink-0">To</span>
+            <Input className="min-w-0 flex-1" aria-label="To date" type="date" value={filter.to} onChange={e => set('to')(e.target.value)} />
+          </label>
         </div>
         <ErrorBanner message={list.error} onRetry={list.reload} />
         {!list.data && list.loading ? <div className="p-5"><Skeleton rows={8} /></div> : list.data && (
@@ -57,19 +61,23 @@ function TransactionList() {
             ? <EmptyState icon={<Inbox className="h-5 w-5" />} title="No transactions match">Adjust the filters or create a transaction.</EmptyState>
             : <>
               <Table caption="Transactions">
-                <thead><tr><Th>Transaction</Th><Th>Type</Th><Th>From → To</Th><Th className="text-right">Amount</Th><Th>State</Th><Th>Created</Th></tr></thead>
+                <thead><tr><Th>Transaction</Th><Th className="hidden md:table-cell">Type</Th><Th className="hidden lg:table-cell">From → To</Th><Th className="text-right">Amount</Th><Th>State</Th><Th className="hidden md:table-cell">Created</Th></tr></thead>
                 <tbody>
                   {list.data.items.map(t => (
                     <tr key={t.id} className="cursor-pointer hover:bg-slate-50" onClick={() => go(`/transactions/${t.id}`)}>
                       <Td>
                         <a href={`#/transactions/${t.id}`} className="font-mono text-xs font-medium text-teal-800 hover:underline" onClick={e => e.stopPropagation()}>{t.id}</a>
                         <p className="max-w-[260px] truncate text-xs text-slate-500">{t.memo || t.category}</p>
+                        <p className="mt-1 text-xs text-slate-500 md:hidden">{titleCase(t.kind)} · {relativeTime(t.createdAt)}</p>
                       </Td>
-                      <Td><Badge>{titleCase(t.kind)}</Badge>{t.originDevice && <Badge tone="info">offline</Badge>}</Td>
-                      <Td className="whitespace-nowrap font-mono text-xs">{t.sourceAccountId || 'external'} → {t.destinationAccountId || (t.originalTransactionId ? 'mirror' : 'external')}</Td>
+                      <Td className="hidden md:table-cell"><Badge>{titleCase(t.kind)}</Badge>{t.originDevice && <Badge tone="info">offline</Badge>}</Td>
+                      <Td className="hidden whitespace-nowrap font-mono text-xs lg:table-cell">{t.originalTransactionId
+                        ? <span className="text-slate-600">{t.kind === 'refund' ? 'refunds' : 'reverses'}{' '}
+                            <a href={`#/transactions/${t.originalTransactionId}`} className="text-teal-800 hover:underline" onClick={e => e.stopPropagation()}>{t.originalTransactionId}</a></span>
+                        : <>{t.sourceAccountId || 'external'} → {t.destinationAccountId || 'external'}</>}</Td>
                       <Td className="text-right font-medium"><Amount value={t.amount} /></Td>
                       <Td><StatusPill value={t.state} /></Td>
-                      <Td className="text-xs text-slate-500" >{relativeTime(t.createdAt)}<span className="block">{name(t.createdBy)}</span></Td>
+                      <Td className="hidden text-xs text-slate-500 md:table-cell">{relativeTime(t.createdAt)}<span className="block">{name(t.createdBy)}</span></Td>
                     </tr>
                   ))}
                 </tbody>
@@ -88,7 +96,7 @@ function TransactionList() {
 
 // ----------------------------------------------------------------- create
 function CreateTransactionModal({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (t: Transaction) => void }) {
-  const accounts = useAsync(() => (open ? tlx.accounts(1) : Promise.resolve(undefined)), [open])
+  const accounts = useAsync(() => (open ? tlx.accounts(1, 'customer') : Promise.resolve(undefined)), [open])
   const [kind, setKind] = useState('transfer')
   const [form, setForm] = useState({ amount: '', source: '', destination: '', memo: '', category: '', scheduledFor: '' })
   const [touched, setTouched] = useState(false)
@@ -172,6 +180,10 @@ function TransactionView({ id }: { id: string }) {
   const t = d.data as TransactionDetail
   const done = (msg: string) => () => { setDialog(null); d.reload(); return msg }
   const isCreator = t.createdBy === user?.id
+  const remaining = t.amount.minor - t.refunded.minor
+  const compensationInFlight = t.compensations.some(c => ['pending_approval', 'approved', 'scheduled', 'processing'].includes(c.state))
+  const compensable = (t.state === 'completed' || t.state === 'disputed') && t.kind !== 'reversal' && t.kind !== 'refund' &&
+    remaining > 0 && !compensationInFlight
   const myDecision = t.approvals.some(a => a.approverId === user?.id && a.version === t.version)
 
   return (
@@ -188,11 +200,13 @@ function TransactionView({ id }: { id: string }) {
           {t.state === 'pending_approval' && isCreator && <Button onClick={() => setDialog('amend')}>Amend</Button>}
           {['draft', 'pending_approval', 'approved', 'scheduled'].includes(t.state) && (isCreator || user?.roles.includes('admin')) &&
             <Button variant="ghost" icon={<Ban className="h-4 w-4" />} onClick={() => setDialog('cancel')}>Cancel</Button>}
-          {(t.state === 'completed' || t.state === 'disputed') && t.kind !== 'reversal' && t.kind !== 'refund' && can('create_transaction') && <>
-            <Button icon={<Undo2 className="h-4 w-4" />} onClick={() => setDialog('refund')}>Refund</Button>
-            <Button icon={<RotateCcw className="h-4 w-4" />} onClick={() => setDialog('reverse')}>Reverse</Button>
+          {/* Same rules as the server: refunds only up to the unrefunded remainder, a full reversal only
+              while nothing was refunded, and nothing more once a compensation is in progress. */}
+          {compensable && can('create_transaction') && <>
+            {remaining > 0 && <Button icon={<Undo2 className="h-4 w-4" />} onClick={() => setDialog('refund')}>Refund</Button>}
+            {t.refunded.minor === 0 && <Button icon={<RotateCcw className="h-4 w-4" />} onClick={() => setDialog('reverse')}>Reverse</Button>}
           </>}
-          {t.state === 'completed' && can('manage_disputes') && <Button icon={<Gavel className="h-4 w-4" />} onClick={() => setDialog('dispute')}>Dispute</Button>}
+          {t.state === 'completed' && remaining > 0 && !compensationInFlight && can('manage_disputes') && <Button icon={<Gavel className="h-4 w-4" />} onClick={() => setDialog('dispute')}>Dispute</Button>}
           {t.executedAt && can('export_evidence') && <Button icon={<FileCheck2 className="h-4 w-4" />} onClick={() => go(`/evidence/${t.id}`)}>Evidence</Button>}
         </>} />
 
@@ -290,21 +304,47 @@ function BackLink() {
   return <a href="#/transactions" className="mb-3 inline-flex items-center gap-1 text-sm text-slate-600 hover:text-slate-900"><ArrowLeft className="h-4 w-4" />All transactions</a>
 }
 
+const settlementText: Record<string, { tone: 'warning' | 'success' | 'danger' | 'neutral'; label: string; detail: string }> = {
+  awaiting_decision: { tone: 'warning', label: 'Awaiting decision', detail: 'Uphold to compensate the customer with a new reversal or refund, or reject to keep the original.' },
+  closed_original_stands: { tone: 'neutral', label: 'Rejected — original stands', detail: 'The dispute was rejected; the original transaction is unchanged.' },
+  awaiting_compensation: { tone: 'warning', label: 'Upheld — compensation pending', detail: 'The compensating transaction has not executed yet (it may need multi-party approval). No money has moved; the original stays disputed until it does.' },
+  settled: { tone: 'success', label: 'Upheld — settled', detail: 'The compensating transaction executed and the money was returned.' },
+  compensation_unsuccessful: { tone: 'danger', label: 'Upheld — compensation did not execute', detail: 'The compensating transaction was rejected, expired, cancelled or failed, so no money moved. Decide again: compensate anew or reject the dispute.' },
+}
+
 function DisputeCard({ dispute, onChange }: { dispute: TransactionDetail['disputes'][number]; onChange: () => void }) {
   const { can } = useSession()
   const [note, setNote] = useState('')
   const { busy, run } = useAction()
+  const settlement = dispute.settlement ?? (dispute.status === 'open' ? 'awaiting_decision' : dispute.status === 'rejected' ? 'closed_original_stands' : 'settled')
+  const info = settlementText[settlement]
+  const canDecide = can('manage_disputes') && (settlement === 'awaiting_decision' || settlement === 'compensation_unsuccessful')
+  const noteOk = note.trim().length >= 5
+  const decide = (upheld: boolean) => void run(() => tlx.resolveDispute(dispute.id, upheld, note.trim()), r =>
+    !upheld ? 'Dispute rejected; the original stands.'
+      : r.settlement === 'settled' ? 'Dispute upheld and settled: compensation executed.'
+        : 'Dispute upheld. The compensating transaction is waiting for approval.')
+    .then(r => { if (r) { setNote(''); onChange() } })
   return (
     <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-4 text-sm">
-      <div className="flex items-center justify-between"><span className="font-medium">Dispute {dispute.id}</span><StatusPill value={dispute.status} /></div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium">Dispute {dispute.id}</span>
+        <Badge tone={info.tone} dot>{info.label}</Badge>
+      </div>
       <p className="mt-1 text-slate-700">{dispute.reason}</p>
-      {dispute.resolution && <p className="mt-2 text-slate-600">Resolution: {dispute.resolution}</p>}
-      {dispute.compensatingTransactionId && <a className="mt-1 block font-mono text-xs text-teal-800" href={`#/transactions/${dispute.compensatingTransactionId}`}>Compensation {dispute.compensatingTransactionId}</a>}
-      {dispute.status === 'open' && can('manage_disputes') && (
-        <div className="mt-3 flex flex-wrap gap-2">
-          <Input className="max-w-sm" placeholder="Resolution note" value={note} onChange={e => setNote(e.target.value)} />
-          <Button size="sm" busy={busy} onClick={() => void run(() => tlx.resolveDispute(dispute.id, true, note), 'Dispute upheld; compensation submitted.').then(onChange)}>Uphold</Button>
-          <Button size="sm" busy={busy} onClick={() => void run(() => tlx.resolveDispute(dispute.id, false, note), 'Dispute rejected.').then(onChange)}>Reject</Button>
+      <p className="mt-2 text-xs text-slate-600">{info.detail}</p>
+      {dispute.resolution && <p className="mt-2 text-slate-600">Decision note: {dispute.resolution}</p>}
+      {dispute.compensatingTransactionId && (
+        <p className="mt-1 text-xs text-slate-600">Compensation{' '}
+          <a className="font-mono text-teal-800 hover:underline" href={`#/transactions/${dispute.compensatingTransactionId}`}>{dispute.compensatingTransactionId}</a>
+          {dispute.compensationState && <> · <StatusPill value={dispute.compensationState} /></>}
+        </p>
+      )}
+      {canDecide && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Input className="max-w-sm" aria-label="Decision note" placeholder="Decision note (at least 5 characters)" value={note} onChange={e => setNote(e.target.value)} />
+          <Button size="sm" busy={busy} disabled={!noteOk} onClick={() => decide(true)}>{settlement === 'compensation_unsuccessful' ? 'Compensate again' : 'Uphold'}</Button>
+          <Button size="sm" busy={busy} disabled={!noteOk} onClick={() => decide(false)}>Reject dispute</Button>
         </div>
       )}
     </div>
@@ -317,20 +357,21 @@ function ActionDialogs({ kind, txn, onClose, onDone }:
   const [amount, setAmount] = useState('')
   const { busy, run } = useAction()
   const remaining = txn.amount.minor - txn.refunded.minor
-  const meta: Record<string, { title: string; label: string; needsAmount?: boolean; cta: string; action: () => Promise<unknown>; ok: string }> = {
+  const meta: Record<string, { title: string; label: string; needsAmount?: boolean; needsText?: boolean; cta: string; action: () => Promise<unknown>; ok: string }> = {
     approve: { title: 'Approve transaction', label: 'Comment (optional)', cta: 'Sign approval', ok: 'Approval signed.', action: () => tlx.approve(txn.id, text) },
-    reject: { title: 'Reject transaction', label: 'Rejection reason (required)', cta: 'Reject', ok: 'Rejected.', action: () => tlx.reject(txn.id, text) },
+    reject: { title: 'Reject transaction', label: 'Rejection reason (required)', needsText: true, cta: 'Reject', ok: 'Rejected.', action: () => tlx.reject(txn.id, text) },
     amend: { title: 'Amend amount', label: 'Memo (optional)', needsAmount: true, cta: 'Save new version', ok: 'Amended — earlier approvals no longer count.', action: () => tlx.amend(txn.id, amount, text || undefined) },
     cancel: { title: 'Cancel transaction', label: 'Reason', cta: 'Cancel transaction', ok: 'Cancelled.', action: () => tlx.cancel(txn.id, text) },
     refund: { title: 'Refund', label: 'Memo', needsAmount: true, cta: 'Submit refund', ok: 'Refund submitted.', action: () => tlx.refund(txn.id, amount, text) },
     reverse: { title: 'Full reversal', label: 'Memo', cta: 'Submit reversal', ok: 'Reversal submitted.', action: () => tlx.reverse(txn.id, text) },
-    dispute: { title: 'Open dispute', label: 'What is disputed?', cta: 'Open dispute', ok: 'Dispute opened.', action: () => tlx.dispute(txn.id, text) },
+    dispute: { title: 'Open dispute', label: 'What is disputed? (required)', needsText: true, cta: 'Open dispute', ok: 'Dispute opened.', action: () => tlx.dispute(txn.id, text) },
   }
   const m = kind ? meta[kind] : null
   if (!m) return null
   return (
     <Modal open onClose={() => { setText(''); setAmount(''); onClose() }} title={m.title}
       footer={<><Button onClick={onClose}>Back</Button><Button variant={kind === 'reject' || kind === 'cancel' ? 'danger' : 'primary'} busy={busy}
+        disabled={(m.needsText && text.trim().length < 3) || (m.needsAmount && !!amountError(amount, txn.amount.currency))}
         onClick={() => void run(m.action, () => onDone(m.ok)()).then(r => { if (r !== undefined) { setText(''); setAmount('') } })}>{m.cta}</Button></>}>
       <div className="space-y-4">
         {kind === 'approve' && <Notice tone="info">Your server-side Ed25519 key signs digest <Mono>{txn.digest.slice(0, 16)}…</Mono> of version {txn.version}. If the transaction is later amended, this signature stops counting.</Notice>}

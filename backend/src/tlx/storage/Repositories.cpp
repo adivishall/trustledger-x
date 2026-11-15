@@ -6,6 +6,7 @@
 #include "tlx/domain/TransactionFactory.h"
 #include "tlx/storage/Store.h"
 
+#include <cctype>
 #include <sstream>
 #include <variant>
 
@@ -128,10 +129,38 @@ std::vector<Account> AccountRepository::all() const {
     return out;
 }
 
-PagedResult<Account> AccountRepository::list(PageRequest page, const std::string& kindFilter) const {
+PagedResult<Account> AccountRepository::list(PageRequest page, const std::string& kindFilter,
+                                             const std::string& statusFilter, const std::string& search) const {
     page = page.normalized();
     SqlFilter f;
     if (!kindFilter.empty()) f.add("kind = ?", kindFilter);
+    if (!statusFilter.empty()) f.add("status = ?", statusFilter);
+    if (!search.empty()) {
+        auto lower = [](std::string s) {
+            for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            return s;
+        };
+        const std::string needle = lower(search);
+        auto st = m_store.db().statement(std::string("SELECT ") + kAccountCols + " FROM tlx_accounts" + f.where +
+                                         " ORDER BY kind, created_at, id");
+        f.bindAll(st);
+        std::vector<Account> matches;
+        while (st.stepRow()) {
+            Account a = rowToAccount(m_store, st);
+            if (lower(a.id()).find(needle) != std::string::npos || lower(a.holderName()).find(needle) != std::string::npos) {
+                matches.push_back(std::move(a));
+            }
+        }
+        PagedResult<Account> out;
+        out.total = static_cast<std::int64_t>(matches.size());
+        out.page = page.page;
+        out.pageSize = page.pageSize;
+        for (std::size_t i = static_cast<std::size_t>(page.offset());
+             i < matches.size() && out.items.size() < static_cast<std::size_t>(page.pageSize); ++i) {
+            out.items.push_back(matches[i]);
+        }
+        return out;
+    }
     auto countSt = m_store.db().statement("SELECT COUNT(*) FROM tlx_accounts" + f.where);
     f.bindAll(countSt);
     countSt.stepRow();

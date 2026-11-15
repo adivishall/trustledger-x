@@ -3,6 +3,7 @@
 
 #include "tlx/core/Clock.h"
 #include "tlx/core/Errors.h"
+#include "tlx/core/SecureFiles.h"
 #include "tlx/crypto/Merkle.h"
 #include "tlx/domain/TransactionFactory.h"
 #include "tlx/services/Witness.h"
@@ -164,17 +165,10 @@ std::string EvidenceService::exportPackage(const std::string& txnId, const std::
 std::string EvidenceService::exportToFile(const std::string& txnId, const std::string& exportedBy,
                                           const std::string& directory) {
     const std::string json = exportPackage(txnId, exportedBy);
-    fs::create_directories(directory);
+    securefs::createPrivateDirectories(directory);
     const fs::path finalPath = fs::path(directory) / ("evidence-" + txnId + ".json");
-    const fs::path tmpPath = finalPath.string() + ".partial";
-    {
-        std::ofstream out(tmpPath, std::ios::trunc | std::ios::binary);
-        if (!out) throw StorageException("Cannot write evidence file in " + directory);
-        out << json;
-        out.close();
-        if (!out) throw StorageException("Writing evidence file failed (disk full?).");
-    }
-    fs::rename(tmpPath, finalPath);   // atomic on POSIX: readers see all or nothing
+    // 0600 temp file + rename: atomic on POSIX, readers see all or nothing.
+    securefs::replacePrivateFileAtomic(finalPath, json);
     return finalPath.string();
 }
 

@@ -98,8 +98,8 @@ export default function Evidence({ initialTxn }: { initialTxn?: string }) {
               {report.checks.map(c => (
                 <li key={c.name} className="flex items-start gap-3 px-4 py-3 text-sm">
                   {c.passed ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" /> : <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />}
-                  <div><p className="font-medium text-slate-900">{titleCase(c.name)}</p><p className="text-slate-600">{c.detail}</p></div>
-                  <Badge tone={c.passed ? 'success' : 'danger'}>{c.passed ? 'pass' : 'fail'}</Badge>
+                  <div className="min-w-0 flex-1"><p className="font-medium text-slate-900">{titleCase(c.name)}</p><p className="break-words text-slate-600">{c.detail}</p></div>
+                  <span className="shrink-0"><Badge tone={c.passed ? 'success' : 'danger'}>{c.passed ? 'pass' : 'fail'}</Badge></span>
                 </li>
               ))}
             </ul>

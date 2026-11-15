@@ -24,7 +24,8 @@ const std::map<TransactionState, std::set<TransactionState>>& transitionTable() 
         {S::PendingValidation, {S::PendingApproval, S::Approved, S::Rejected}},
         {S::PendingApproval, {S::Approved, S::Rejected, S::Expired, S::Cancelled}},
         {S::Approved, {S::Scheduled, S::Processing, S::Cancelled, S::Expired}},
-        {S::Scheduled, {S::Processing, S::Cancelled}},
+        // Expired: approvals lapsed before the due time (checked by the scheduler).
+        {S::Scheduled, {S::Processing, S::Cancelled, S::Expired}},
         {S::Processing, {S::Completed, S::Failed}},
         {S::Completed, {S::Disputed, S::Reversed}},
         {S::Disputed, {S::Completed, S::Reversed}},
@@ -302,7 +303,11 @@ void ReversalTransaction::validate(const LedgerView& view) const {
     FinancialTransaction::validate(view);
     const FinancialTransaction& orig = requireOriginal(view);
     if (view.hasLiveReversal(orig.id(), id())) throw ConflictException("The original is already reversed.");
-    if (!view.refundedAmount(orig.id(), orig.amount().currency()).isZero()) {
+    const Money refunded = view.refundedAmount(orig.id(), orig.amount().currency());
+    if (refunded == orig.amount()) {
+        throw TransactionException("The transaction has already been fully refunded; there is nothing left to reverse.");
+    }
+    if (!refunded.isZero()) {
         throw TransactionException("A partially refunded transaction cannot be fully reversed; refund the rest.");
     }
     if (amount() != orig.amount()) throw ValidationException("A reversal must equal the original amount.");

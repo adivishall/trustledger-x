@@ -1,5 +1,7 @@
 import { Layout } from './components/Layout.tsx'
-import { Spinner } from './components/ui.tsx'
+import { ShieldOff } from 'lucide-react'
+import { Card, EmptyState, Spinner } from './components/ui.tsx'
+import { canOpen } from './lib/access.ts'
 import { SessionProvider, ToastProvider, useHashRoute, useSession } from './lib/hooks.tsx'
 import Accounts from './pages/Accounts.tsx'
 import Analytics from './pages/Analytics.tsx'
@@ -15,12 +17,19 @@ import SyncCenter from './pages/SyncCenter.tsx'
 import Transactions from './pages/Transactions.tsx'
 
 function Routes() {
-  const { user, ready } = useSession()
+  const { user, ready, can } = useSession()
   const [segments] = useHashRoute()
   if (!ready) return <Spinner label="Restoring session" />
   if (!user) return <Login />
   const [page = 'overview', id] = segments
-  const content = (() => {
+  const content = !canOpen(page, can) ? (
+    <Card>
+      <EmptyState icon={<ShieldOff className="h-5 w-5" />} title="Not available for your role">
+        Your account ({user.roles.join(', ')}) does not have access to this page. The server enforces the same rule on every request.
+        {' '}<a className="font-medium text-teal-800 hover:underline" href="#/overview">Back to the overview</a>
+      </EmptyState>
+    </Card>
+  ) : (() => {
     switch (page) {
       case 'transactions': return <Transactions selectedId={id} />
       case 'accounts': return <Accounts selectedId={id} />

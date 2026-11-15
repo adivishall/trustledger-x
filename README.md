@@ -95,7 +95,7 @@ Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 * Reconciliation checks balances against the journal.
 
 ### Multi-party authorization
-* Roles admin, operator, approver and auditor, with permissions declared per route and enforced by the API. The audit checked 68 routes × 4 roles: no wrong allows or denials.
+* Roles admin, operator, approver and auditor, with permissions declared per route and enforced by the API. The 7 Nov audit checked the 68 routes of that time × 4 roles (no wrong allows or denials); the current 70 routes are exercised per role by `scripts/qa/api-acceptance.mjs` and the dashboard shares one page-permission table with the router guard (`frontend/src/lib/access.ts`).
 * Threshold policy (default ≥ ₹50,000 → 2 approvals, ≥ ₹10,00,000 → 3).
 * Approvals are **Ed25519 signatures bound to the transaction version and digest**. Amending a transaction invalidates them.
 * Separation of duties: the creator cannot approve; operators cannot approve.
@@ -171,7 +171,11 @@ Each concept is mapped to real code with file and line references in [docs/CPP_C
 Requirements:
 * CMake ≥ 3.16 and a C++17 compiler (Clang or GCC).
 * OpenSSL 3 and SQLite 3 development files.
-* Node.js ≥ 22.18 (the frontend tests use built-in TypeScript type stripping).
+* Node.js 22 (the build needs ≥ 20.19 / 22.12; the frontend tests need ≥ 22.18 for built-in TypeScript type stripping).
+
+**On another laptop** (teammate kit, macOS / Ubuntu / Windows via WSL2): `bash scripts/setup-macos.sh` or `bash scripts/setup-linux.sh`, then `bash scripts/initialize-demo.sh` and `bash scripts/start-local.sh` — see [docs/TEAMMATE_SETUP.md](docs/TEAMMATE_SETUP.md). Each installation generates its own database, keys and passwords.
+
+**Online (optional):** a separate, fresh demo copy can be published over HTTPS on Render with the included `Dockerfile` and `render.yaml`. See [docs/DEPLOY_RENDER.md](docs/DEPLOY_RENDER.md). Vercel cannot run the C++ server.
 
 ```bash
 # macOS
@@ -200,16 +204,20 @@ cd ..
 bash scripts/dev-backend.sh
 ```
 
-On first start it seeds demo data. Demo users get **random passwords** written to `backend/data/tlx/demo-credentials.txt` (mode 0600). `seed-demo` also prints them to the terminal, so run it privately.
+On first start it seeds demo data. Demo users get **random passwords** written to `backend/data/tlx/demo-credentials.txt` (mode 0600). `seed-demo` also prints them unless `--quiet` is given, so run it privately. `seed-demo --public-demo` creates the same flows without the payment scheduled for +24 h, and only into a new, empty data directory.
 
 **Separate instance** (recommended for demonstrations; it never touches the development data):
 
 ```bash
 export DEMO_DIR="$HOME/tlx-demo-$(date +%Y%m%d-%H%M)"
 cd backend
-TLX_DATA_DIR="$DEMO_DIR" ./build/tlx seed-demo
+TLX_DATA_DIR="$DEMO_DIR" ./build/tlx seed-demo --quiet
 TLX_DATA_DIR="$DEMO_DIR" TETL_PORT=8090 TLX_STATIC_DIR="$PWD/../frontend/dist" ./build/tetl-server
 ```
+
+Ctrl+C or SIGTERM stops the server immediately: in-flight requests may finish (5 s grace), every worker thread is joined, then the database is closed.
+
+**Persistent local use on a Mac** (only at `http://127.0.0.1:18080`; data under `~/Library/Application Support/TrustLedgerX`; one-time `scripts/init-local-trustledger.sh`, then `scripts/start-local-trustledger.sh` / Ctrl+C or `scripts/stop-local-trustledger.sh`; full-directory backups): see [docs/LOCAL_MAC_SETUP.md](docs/LOCAL_MAC_SETUP.md) and [docs/BACKUP_AND_RESTORE.md](docs/BACKUP_AND_RESTORE.md). Nothing is published to the network.
 
 For frontend development with hot reload: keep a backend running and run `npm --prefix frontend run dev` (port 5173).
 
@@ -219,7 +227,10 @@ For frontend development with hot reload: keep a backend running and run `npm --
 | `TLX_WITNESS_DIRS` | `<data>/witnesses/witness-1` | Comma-separated witness directories — **put them outside the attacker's reach** |
 | `TLX_WITNESS_QUORUM` | `1` | Witness cosignatures required per checkpoint |
 | `TLX_PII_KEY` | generated `keys/pii.key` | 64-hex AES-256 key for names and memos |
-| `TLX_STATIC_DIR` | – | Serve the built dashboard |
+| `TLX_STATIC_DIR` | – | Serve the built dashboard (contained: only regular files under this directory; must not overlap the data directory) |
+| `TLX_REQUIRE_EXISTING_KEYS` | off | `1` = fail closed: never create the database, keys, witness keys or device keys; refuse to start if any is missing or malformed (use for hosted and restored instances) |
+| `TLX_HTTP_WORKERS` / `TLX_HTTP_MAX_QUEUE` | `16` / `64` | Worker threads / connections waiting for a worker (beyond: `503`) |
+| `TLX_HTTP_TIMEOUT_MS` / `TLX_SHUTDOWN_GRACE_MS` | `10000` / `5000` | Whole-request read deadline / time in-flight requests get at shutdown |
 | `TLX_ALLOW_DEVICE_ATTACK_SIMULATION` | off | `1` enables the cloned-device simulation, which writes a forged event into this instance's device log — disposable demo data only |
 | `TETL_PORT` / `TETL_CORS_ORIGIN` | `8080` / `http://localhost:5173` | Server port / allowed browser origin |
 | `TETL_ENCRYPTION_KEY[_FILE]`, `TETL_DB_PATH` | – | Original TETL logger (disabled if no key) |
@@ -227,7 +238,7 @@ For frontend development with hot reload: keep a backend running and run `npm --
 | Binary | Purpose |
 |---|---|
 | `tetl-server` | HTTP server: `/api/v2`, legacy `/api`, static dashboard |
-| `tlx` | CLI: `seed-demo`, `status`, `verify`, `checkpoint`, `forensic`, `evidence export`, `backup`, `import`, `report audit`, `user add` |
+| `tlx` | CLI: `seed-demo [--public-demo] [--quiet]`, `status`, `verify [--no-record]`, `checkpoint`, `forensic`, `evidence export`, `backup`, `import`, `report audit`, `user add` |
 | `tlx-verify` | Independent evidence verifier (no database code) |
 | `tlx-bench` | Benchmarks and the offline-finality experiment |
 | `tetl` | Original TETL CLI |
@@ -236,28 +247,32 @@ For frontend development with hot reload: keep a backend running and run `npm --
 
 ```bash
 cd backend
-./build/tlx-tests        # TrustLedger X: 36 cases / 446 checks
+./build/tlx-tests        # TrustLedger X: 78 cases / 5,887 checks (incl. HTTP lifecycle, static-file security, login limits, permissions, fail-closed keys, audit regressions)
 ./build/tetl-tests       # original TETL suite: 147 checks (separate binary, no overlap)
-cd ../frontend
-npm test                 # 9 tests
+cd ..
+bash scripts/tests/test-backup-restore.sh "$PWD/backend/build/tlx"   # 42 checks, synthetic data in a temp dir
+bash scripts/tests/test-local-e2e.sh      # 77 checks: real start/stop/init scripts on 127.0.0.1:18180, temp data (refuses the real data dir)
+cd frontend
+npm test                 # 16 tests
 npm run typecheck
+cd ..
+TLX_PLAYWRIGHT=/path/to/playwright/index.mjs bash scripts/qa/run-qa.sh   # disposable instance on :18180: API acceptance, browser journeys, page survey, restart + cloned device
 ```
 
-* **Last verified (macOS, Apple clang 17):** all pass in Debug and Release. The legacy suite passed 200 consecutive runs after a previously flaky check was fixed.
-* UndefinedBehaviorSanitizer found no undefined behaviour in project code.
-* AddressSanitizer and ThreadSanitizer could not run on that toolchain; CI runs on Ubuntu.
+* **Last verified (macOS 27, Apple clang 17, and Ubuntu 24.04, GCC 13):** all suites pass in Debug and Release; the full Release suite passed 10 consecutive runs on macOS. The legacy suite passed 200 consecutive runs after a previously flaky check was fixed.
+* **Sanitizers (Ubuntu 24.04, GCC 13):** the full `tlx-tests` suite runs clean under AddressSanitizer + UndefinedBehaviorSanitizer (no errors, no leaks) and under ThreadSanitizer (no data races; the HTTP lifecycle tests 25 consecutive times). ASan found one stack-use-after-scope in a test (`test_core.cpp`), now fixed. On macOS 27 the ASan and TSan runtimes do not start with this toolchain.
 
 Benchmarks: `./build/tlx-bench --quick` (or full mode from a Release build). Measured results, methodology and caveats: [docs/benchmarks/RESULTS.md](docs/benchmarks/RESULTS.md) and [docs/audit/BENCHMARK_VALIDATION.md](docs/audit/BENCHMARK_VALIDATION.md). These are single-laptop, synthetic, warm-cache measurements (≈2,600 transfers/s single writer, p50 ≈ 0.25 ms).
 
 ## Demonstration
 
-Step-by-step script: [docs/DEMO_GUIDE.md](docs/DEMO_GUIDE.md). In short:
+**Demo runbook (use this):** [docs/MAAM_DEMO_RUNBOOK.md](docs/MAAM_DEMO_RUNBOOK.md). Presentation background: [docs/PRESENTATION_WALKTHROUGH.md](docs/PRESENTATION_WALKTHROUGH.md). Step-by-step script: [docs/DEMO_GUIDE.md](docs/DEMO_GUIDE.md). In short:
 1. Sign in as operator; open an account; credit, debit, transfer; show the journal and hash chain.
 2. Create a ₹60,000 transfer; approve it as approver1 and approver2 (signed, version-bound); execute it.
 3. Show that operators cannot approve: the UI and the API both return 403/409.
 4. As auditor, run full and incremental verification; run a sandboxed "consistent rewrite" attack; open the forensic report.
 5. Export an evidence package and verify it with `tlx-verify` using keys obtained beforehand; edit one digit and watch it fail.
-6. Sync an offline device; resolve the seeded overdraft conflict as an approver.
+6. Register an offline device, issue a spending envelope, record a spend while disconnected, reconnect and sync; conflicts are resolved by an approver.
 7. Show the analytics risk indicators.
 
 Screenshots are not included in the repository.
@@ -276,7 +291,10 @@ What the implementation provides (details and threat model: [docs/SECURITY_ARCHI
   * Passwords hashed with PBKDF2-HMAC-SHA256.
   * Session tokens are 256-bit random values, stored hashed.
   * Names and memos sealed with AES-256-GCM.
-  * Keys are generated at first run with mode 0600; none are in the source or the browser.
+  * Keys are generated at first run with mode 0600 (exclusive create, never overwritten); none are in the source or the browser.
+  * New directories are 0700 and databases, backups, reports, logs of witnesses and credentials 0600, independent of the umask.
+  * `TLX_REQUIRE_EXISTING_KEYS=1` refuses to start on a directory with missing or malformed keys, witness state or device state instead of generating replacements.
+* **Public-facing hardening:** static files are contained to the dashboard directory (absolute, encoded, traversal and symlink paths are refused); logins are throttled per account name and globally (HTTP 429) with password hashing outside the global lock; the HTTP server has a bounded worker pool, read deadlines and a clean SIGINT/SIGTERM shutdown.
 * **Evidence packages** verify offline with pinned keys.
 
 ## Known limitations
@@ -285,24 +303,25 @@ What the implementation provides (details and threat model: [docs/SECURITY_ARCHI
   * The default witness is co-located (see above).
   * There is no network witness service.
   * Witness "pinning" uses the key found in the witness directory.
-* **Not implemented:** TLS (the server binds to 127.0.0.1), multi-factor authentication, login throttling, key rotation for organisation, PII and backup keys.
+* **Not implemented:** TLS (the server binds to 127.0.0.1 by default and is meant for use on this machine; the optional hosted container listens on 0.0.0.0 behind Render's HTTPS proxy), multi-factor authentication, key rotation for organisation, PII and backup keys.
+* **Login throttling** is per account name and global, not per client IP (on a loopback-only server every client is 127.0.0.1). A flood can delay logins (signed-in users keep working).
 * **Server-held keys:** approver signing keys are unsealed into server memory during a session.
 * **Devices are simulated** in-process, with their keys on the server. There is no real device client.
-* **Single SQLite writer** behind a global mutex. Logins (PBKDF2) also run under that lock.
-* **Permissions:** the data directory and database are created with default (0755/0644) permissions.
+* **Single SQLite writer** behind a global mutex (logins now hash passwords outside it).
+* **HTTP server:** a small hand-written HTTP/1.1 subset (one request per connection, no chunked request bodies), bounded and loopback-only, but not a hardened production server.
+* **Permissions:** only newly created state is made private; existing directories (e.g. older development data) keep their modes.
 * **Smaller gaps:**
   * The scheduler does not re-check approval validity at execution time.
   * The server does not enforce envelope expiry.
   * Conflict-resolution status updates are not in the same unit of work.
-  * A numeric JSON `amount` returns HTTP 500 instead of 400.
-  * `seed-demo` prints passwords.
+  * `seed-demo` prints passwords unless `--quiet` is used.
 * **Not implemented:** FX conversion, frontend component tests, ESLint configuration.
 * The **offline experiment** has the limitations described under [Spending envelopes](#spending-envelopes).
 
 ## Future scope
 
 * A network witness service with k-of-n witnesses across organisations, and out-of-band key pinning.
-* TLS, MFA and login throttling; key rotation workflows.
+* TLS, MFA and per-client rate limiting at a front proxy; key rotation workflows.
 * Client-side (WebCrypto) approval signing, and a real mobile device client.
 * A multi-writer database backend.
 * Sanitizer-clean CI (ASan/TSan) and frontend component tests.
@@ -318,7 +337,15 @@ What the implementation provides (details and threat model: [docs/SECURITY_ARCHI
 | [docs/SYNC_PROTOCOL.md](docs/SYNC_PROTOCOL.md) | Offline protocol and consistency model |
 | [docs/CPP_CONCEPTS_GUIDE.md](docs/CPP_CONCEPTS_GUIDE.md) | C++/OOP concepts with file and line references |
 | [docs/FEATURE_INVENTORY.md](docs/FEATURE_INVENTORY.md) | Features and how to demonstrate them |
-| [docs/DEMO_GUIDE.md](docs/DEMO_GUIDE.md) | Presentation script |
+| [docs/PROJECT_HANDBOOK.md](docs/PROJECT_HANDBOOK.md) | **Everything in one place:** architecture, every feature, roles, database, OOP design, tests, performance, every known flaw, glossary, likely questions |
+| [docs/MAAM_DEMO_RUNBOOK.md](docs/MAAM_DEMO_RUNBOOK.md) | **Demo runbook:** 20 steps with page, role, action, expected result and what to explain |
+| [docs/DEPLOY_RENDER.md](docs/DEPLOY_RENDER.md) | Publish a separate fresh demo online (Docker + Render): steps, free-plan behaviour, security differences, how it was verified |
+| [docs/TEAMMATE_SETUP.md](docs/TEAMMATE_SETUP.md) | Build and run on another laptop (macOS, Ubuntu, Windows via WSL2) with freshly generated data |
+| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Common setup and runtime problems |
+| [docs/PRESENTATION_WALKTHROUGH.md](docs/PRESENTATION_WALKTHROUGH.md) | 15–20 minute presentation: architecture, OOP design with source references, live demo order, test results, limitations |
+| [docs/DEMO_GUIDE.md](docs/DEMO_GUIDE.md) | Step-by-step demo script |
+| [docs/LOCAL_MAC_SETUP.md](docs/LOCAL_MAC_SETUP.md) | Local-only use on a Mac at 127.0.0.1:18080: build, one-time initialisation, start/stop, backups, limitations |
+| [docs/BACKUP_AND_RESTORE.md](docs/BACKUP_AND_RESTORE.md) | In-app DB-only backups vs. full cold backups; backup and restore scripts |
 | [docs/PROJECT_REPORT.md](docs/PROJECT_REPORT.md) | Project report |
 | [docs/VIVA_QA.md](docs/VIVA_QA.md) | Viva questions and answers |
 | [docs/BASELINE_AUDIT.md](docs/BASELINE_AUDIT.md) | Audit of the original TETL project |

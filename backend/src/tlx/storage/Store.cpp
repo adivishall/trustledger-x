@@ -4,6 +4,7 @@
 #include "services/EncryptionManager.h"
 #include "tlx/core/Clock.h"
 #include "tlx/core/Errors.h"
+#include "tlx/core/SecureFiles.h"
 #include "util/Hex.h"
 
 #include <vector>
@@ -213,10 +214,17 @@ CREATE INDEX ix_tlx_offline_device ON tlx_offline_events(device_id, device_seq);
     return list;
 }
 
+// Creates the database file 0600 BEFORE SQLite opens it; SQLite gives the
+// -wal and -shm files the same permissions as the main database file.
+const std::string& privateDatabasePath(const std::string& path) {
+    if (path != ":memory:" && path.rfind("file:", 0) != 0) securefs::ensurePrivateFile(path);
+    return path;
+}
+
 } // namespace
 
 Store::Store(const std::string& path, const tetl::EncryptionManager& piiCrypto)
-    : m_path(path), m_db(path), m_pii(piiCrypto) {
+    : m_path(privateDatabasePath(path)), m_db(path), m_pii(piiCrypto) {
     migrate();
 }
 

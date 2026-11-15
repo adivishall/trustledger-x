@@ -62,7 +62,7 @@ export async function request<T>(method: Method, path: string, body?: unknown, e
   try {
     response = await fetchImpl(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
   } catch {
-    throw new ApiError(0, 'network', 'Cannot reach the TrustLedger X server. Is the backend running on port 8080?')
+    throw new ApiError(0, 'network', 'Cannot reach the TrustLedger X server. Is it still running? Start it with scripts/start-local-trustledger.sh.')
   }
   const text = await response.text()
   let parsed: unknown = null
@@ -94,7 +94,7 @@ const qs = (params: Record<string, string | number | undefined>) => {
 }
 
 // ---------------------------------------------------------------- endpoints
-export interface ServerHealth { status: string; sandbox: boolean; deviceAttackSimulation?: boolean }
+export interface ServerHealth { status: string; sandbox: boolean; deviceAttackSimulation?: boolean; legacyLogger?: boolean }
 
 export const tlx = {
   health: () => request<ServerHealth>('GET', '/health'),
@@ -110,7 +110,8 @@ export const tlx = {
   notifications: () => request<Notification[]>('GET', '/notifications'),
   audit: (page = 1, subject = '') => request<Page<ActivityEntry>>('GET', '/audit' + qs({ page, pageSize: 50, subject })),
 
-  accounts: (page = 1, kind = '') => request<Page<Account>>('GET', '/accounts' + qs({ page, pageSize: 50, kind })),
+  accounts: (page = 1, kind = '', status = '', q = '') =>
+    request<Page<Account>>('GET', '/accounts' + qs({ page, pageSize: 50, kind, status, q })),
   account: (id: string, page = 1) => request<AccountDetail>('GET', `/accounts/${id}` + qs({ page, pageSize: 15 })),
   openAccount: (holderName: string, currency: string, kind = 'customer') =>
     request<Account>('POST', '/accounts', { holderName, currency, kind }),

@@ -2,6 +2,7 @@
 #include "tlx/services/Witness.h"
 
 #include "tlx/core/Errors.h"
+#include "tlx/core/SecureFiles.h"
 #include "tlx/crypto/Merkle.h"
 #include "tlx/storage/Repositories.h"
 #include "tlx/storage/Store.h"
@@ -48,18 +49,36 @@ Checkpoint checkpointFrom(const Value& v) {
 // ===========================================================================
 // DirectoryWitness
 // ===========================================================================
-DirectoryWitness::DirectoryWitness(std::string witnessId, std::string directory)
+DirectoryWitness::DirectoryWitness(std::string witnessId, std::string directory, bool allowCreate)
     : m_id(std::move(witnessId)), m_dir(std::move(directory)) {
-    fs::create_directories(m_dir);
     const std::string keyPath = m_dir + "/witness.key";
+    if (allowCreate) {
+        securefs::createPrivateDirectories(m_dir);
+    } else if (!fs::is_directory(m_dir)) {
+        throw StorageException("Required witness state missing: directory of '" + m_id + "' (" + m_dir +
+                               ") does not exist; TLX_REQUIRE_EXISTING_KEYS=1 forbids creating it.");
+    }
     if (fs::exists(keyPath)) {
         m_key = std::make_unique<crypto::Ed25519KeyPair>(crypto::Ed25519KeyPair::loadFromFile(keyPath));
+    } else if (!allowCreate) {
+        throw StorageException("Required witness key missing: " + keyPath +
+                               " (TLX_REQUIRE_EXISTING_KEYS=1 forbids generating a replacement).");
     } else {
         m_key = std::make_unique<crypto::Ed25519KeyPair>(crypto::Ed25519KeyPair::generate());
-        m_key->saveToFile(keyPath);
+        m_key->saveToFile(keyPath);   // exclusive create, 0600
     }
     m_publicKey = m_key->publicKeyHex();
-    std::ofstream(m_dir + "/witness.pub", std::ios::trunc) << m_publicKey << "\n";
+    // witness.pub is derived from witness.key. It is (re)written only when it is
+    // missing or stale; in fail-closed mode a stale copy is reported instead.
+    const std::string pubPath = m_dir + "/witness.pub";
+    if (!fs::exists(pubPath)) {
+        securefs::writeNewPrivateFile(pubPath, m_publicKey + "\n");
+    } else if (securefs::readFirstLine(pubPath) != m_publicKey) {
+        if (!allowCreate) {
+            throw IntegrityException("witness.pub of '" + m_id + "' does not match witness.key; refusing to start.");
+        }
+        securefs::replacePrivateFileAtomic(pubPath, m_publicKey + "\n");
+    }
 }
 
 std::string DirectoryWitness::logPath() const { return m_dir + "/witness-log.jsonl"; }
@@ -86,11 +105,8 @@ std::optional<Checkpoint> DirectoryWitness::latest() const {
 }
 
 void DirectoryWitness::append(const Checkpoint& cp) const {
-    std::ofstream out(logPath(), std::ios::app);
-    if (!out) throw StorageException("Witness '" + m_id + "' cannot write its log.");
-    out << checkpointJson(cp).serialize() << "\n";
-    out.flush();
-    if (!out) throw StorageException("Witness '" + m_id + "' failed to persist a checkpoint.");
+    // O_APPEND + fsync; created 0600 on first checkpoint.
+    securefs::appendPrivateFile(logPath(), checkpointJson(cp).serialize() + "\n");
 }
 
 Checkpoint DirectoryWitness::cosign(const CheckpointRequest& req) {

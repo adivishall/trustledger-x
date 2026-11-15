@@ -4,28 +4,29 @@ import { Activity, ArrowLeftRight, BarChart3, Bell, BookLock, FileCheck2, Finger
 import { useAsync, useSession } from '../lib/hooks.tsx'
 import { tlx } from '../lib/client.ts'
 import { relativeTime } from '../lib/format.ts'
+import { canOpen } from '../lib/access.ts'
 import { cx } from './ui.tsx'
 
-// permission: a single permission, or a list meaning "any of these".
-interface NavItem { id: string; label: string; icon: ReactNode; permission?: string | string[] }
+// Access per page comes from lib/access.ts (shared with the router).
+interface NavItem { id: string; label: string; icon: ReactNode }
 const groups: { title: string; items: NavItem[] }[] = [
   { title: 'Operations', items: [
     { id: 'overview', label: 'Overview', icon: <LayoutDashboard className="h-4 w-4" /> },
-    { id: 'transactions', label: 'Transactions', icon: <ArrowLeftRight className="h-4 w-4" />, permission: 'view_transactions' },
-    { id: 'accounts', label: 'Accounts', icon: <Wallet className="h-4 w-4" />, permission: 'view_transactions' },
-    { id: 'authorization', label: 'Authorization', icon: <Stamp className="h-4 w-4" />, permission: 'view_transactions' },
+    { id: 'transactions', label: 'Transactions', icon: <ArrowLeftRight className="h-4 w-4" /> },
+    { id: 'accounts', label: 'Accounts', icon: <Wallet className="h-4 w-4" /> },
+    { id: 'authorization', label: 'Authorization', icon: <Stamp className="h-4 w-4" /> },
   ] },
   { title: 'Assurance', items: [
-    { id: 'integrity', label: 'Integrity', icon: <ShieldCheck className="h-4 w-4" />, permission: 'verify_integrity' },
-    { id: 'investigations', label: 'Investigations', icon: <Fingerprint className="h-4 w-4" />, permission: 'run_forensics' },
+    { id: 'integrity', label: 'Integrity', icon: <ShieldCheck className="h-4 w-4" /> },
+    { id: 'investigations', label: 'Investigations', icon: <Fingerprint className="h-4 w-4" /> },
     { id: 'evidence', label: 'Evidence', icon: <FileCheck2 className="h-4 w-4" /> },
   ] },
   { title: 'Network', items: [
-    { id: 'sync', label: 'Sync center', icon: <RadioTower className="h-4 w-4" />, permission: ['manage_devices', 'resolve_conflicts'] },
+    { id: 'sync', label: 'Sync center', icon: <RadioTower className="h-4 w-4" /> },
   ] },
   { title: 'Insight', items: [
-    { id: 'analytics', label: 'Analytics', icon: <BarChart3 className="h-4 w-4" />, permission: 'view_analytics' },
-    { id: 'audit', label: 'Audit trail', icon: <ScrollText className="h-4 w-4" />, permission: 'view_audit' },
+    { id: 'analytics', label: 'Analytics', icon: <BarChart3 className="h-4 w-4" /> },
+    { id: 'audit', label: 'Audit trail', icon: <ScrollText className="h-4 w-4" /> },
     { id: 'legacy', label: 'TETL logger (v1)', icon: <BookLock className="h-4 w-4" /> },
   ] },
 ]
@@ -35,11 +36,13 @@ export function Layout({ active, children }: { active: string; children: ReactNo
   const [open, setOpen] = useState(false)
   const [bellOpen, setBellOpen] = useState(false)
   const notes = useAsync(() => tlx.notifications(), [active])
+  const health = useAsync(() => tlx.health(), [])
 
   const nav = (
     <nav aria-label="Main" className="flex-1 space-y-6 overflow-y-auto px-3 py-4">
       {groups.map(g => {
-        const items = g.items.filter(i => !i.permission || (Array.isArray(i.permission) ? i.permission.some(can) : can(i.permission)))
+        // The v1 logger is listed only when this server actually runs it.
+        const items = g.items.filter(i => canOpen(i.id, can) && (i.id !== 'legacy' || health.data?.legacyLogger === true || active === 'legacy'))
         if (!items.length) return null
         return (
           <div key={g.title}>

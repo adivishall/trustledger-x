@@ -44,7 +44,11 @@ public:
     void update(const Account& account, std::int64_t expectedVersion);
     std::optional<Account> find(const std::string& id) const;
     std::vector<Account> all() const;
-    PagedResult<Account> list(PageRequest page, const std::string& kindFilter = "") const;
+    // `search` matches the account id or the (decrypted) holder name,
+    // case-insensitively; holder names are sealed at rest, so that part of the
+    // filter runs in memory after the SQL kind/status filter.
+    PagedResult<Account> list(PageRequest page, const std::string& kindFilter = "", const std::string& statusFilter = "",
+                              const std::string& search = "") const;
     void ensureExternal(Currency c, std::int64_t atMs);
     std::int64_t count() const;
 

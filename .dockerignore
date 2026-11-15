@@ -1,0 +1,27 @@
+# Only source code goes into the image build. Never local data, keys,
+# credentials, build outputs or dependencies.
+.git
+.github
+.claude
+**/.DS_Store
+**/node_modules
+frontend/dist
+backend/build
+backend/build-*
+backend/data
+data
+**/*.sqlite
+**/*.sqlite-wal
+**/*.sqlite-shm
+**/*.db
+**/*.key
+**/*.pem
+**/*.p12
+**/.env
+**/.env.*
+**/demo-credentials*
+**/credentials.txt
+**/*.tar.gz
+**/*.zip
+docs
+scripts

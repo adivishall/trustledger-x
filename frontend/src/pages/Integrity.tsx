@@ -59,7 +59,7 @@ export default function Integrity() {
           )}
         </Card>
 
-        <Card title="Witnesses" subtitle="Independent co-signers of checkpoints">
+        <Card title="Witnesses" subtitle="Co-signers of checkpoints. In this local setup the witness runs on the same Mac, so it shows the mechanism, not independent rollback protection.">
           {!witnesses.data ? (witnesses.error ? <p className="text-sm text-slate-500">Unavailable.</p> : <Skeleton />) : witnesses.data.map(w => (
             <div key={w.witnessId} className="mb-4 rounded-lg border border-slate-200 p-3 last:mb-0">
               <div className="flex items-center justify-between"><span className="font-medium">{w.witnessId}</span><StatusPill value={w.status} /></div>

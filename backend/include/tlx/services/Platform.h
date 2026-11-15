@@ -82,11 +82,18 @@ struct PlatformConfig {
     // device log of this platform). Off by default; enable only for a
     // disposable demo data directory.
     bool allowDeviceAttackSimulation = false;
+    // Fail-closed hosting mode (TLX_REQUIRE_EXISTING_KEYS=1): the data
+    // directory, trustledger.sqlite, keys/pii.key, keys/org.key,
+    // keys/backup.key, every configured witness key and the key + log of every
+    // registered device must already exist and be well-formed. Nothing is
+    // generated or overwritten; a missing or malformed item stops startup.
+    // Use it for an initialised instance and for every restored copy.
+    bool requireExistingKeys = false;
     std::shared_ptr<Clock> clock;                  // null = SystemClock
 
     // Environment overrides: TLX_DATA_DIR, TLX_WITNESS_DIRS (comma separated),
     // TLX_WITNESS_QUORUM, TLX_ORG_NAME, TLX_THREADS,
-    // TLX_ALLOW_DEVICE_ATTACK_SIMULATION=1.
+    // TLX_ALLOW_DEVICE_ATTACK_SIMULATION=1, TLX_REQUIRE_EXISTING_KEYS=1.
     static PlatformConfig fromEnvironment();
 };
 
@@ -129,6 +136,7 @@ public:
 private:
     void schedulerLoop();
     void wireObservers();
+    void verifyRecordedState();
 
     PlatformConfig m_config;
     std::shared_ptr<Clock> m_clock;

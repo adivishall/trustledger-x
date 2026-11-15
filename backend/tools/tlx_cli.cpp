@@ -1,9 +1,16 @@
 // ===========================================================================
 // tlx — TrustLedger X command-line tool.
 //
-//   tlx seed-demo [--force]          create demo users, accounts, activity
+//   tlx seed-demo [--force] [--quiet] create demo users, accounts, activity
+//   tlx seed-demo --public-demo [--quiet] [--passwords-from-env]
+//                                    same synthetic data WITHOUT the scheduled
+//                                    payment; refuses a non-empty data dir.
+//                                    --passwords-from-env takes the five demo
+//                                    passwords from TLX_DEMO_PASSWORD_<USER>
+//                                    (hosted containers) and writes no file
 //   tlx status                       chain head, witnesses, reconciliation
-//   tlx verify [full|incremental]    run and record a verification
+//   tlx verify [full|incremental] [--no-record]
+//                                    run (and record, unless --no-record) a verification
 //   tlx checkpoint                   obtain witness cosignatures now
 //   tlx forensic list | simulate <attack> | investigate | report <incident>
 //   tlx evidence export <txnId> [dir]
@@ -17,6 +24,7 @@
 // ===========================================================================
 #include "tlx/core/Clock.h"
 #include "tlx/core/Errors.h"
+#include "tlx/core/SecureFiles.h"
 #include "tlx/services/Analytics.h"
 #include "tlx/services/AuthService.h"
 #include "tlx/services/BackupService.h"
@@ -30,10 +38,12 @@
 #include "tlx/storage/Repositories.h"
 #include "tlx/storage/Store.h"
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <sstream>
 #include <sys/stat.h>
 
@@ -43,6 +53,12 @@ namespace {
 
 void usage() {
     std::cout << "usage: tlx <seed-demo|status|verify|checkpoint|forensic|evidence|backup|import|report|user> ...\n"
+                 "  seed-demo [--force] [--quiet]     full synthetic demo (includes a payment scheduled for +24 h)\n"
+                 "  seed-demo --public-demo [--quiet] same demo flows, NO scheduled payment; needs a new, empty,\n"
+                 "                                    absolute TLX_DATA_DIR; --quiet keeps passwords off the terminal\n"
+                 "  seed-demo --public-demo --quiet --passwords-from-env\n"
+                 "                                    hosted container: passwords from TLX_DEMO_PASSWORD_ADMIN,\n"
+                 "                                    _OPERATOR, _APPROVER1, _APPROVER2, _AUDITOR; no credentials file\n"
                  "see the header of tools/tlx_cli.cpp or docs/DEMO_GUIDE.md\n";
 }
 
@@ -51,9 +67,33 @@ std::string generatedPassword() {
     return "TLX-" + randomHex(10);
 }
 
-int seedDemo(Platform& p, bool force) {
-    if (ChainRepository(p.store()).count() > 0 && !force) {
+struct SeedOptions {
+    bool force{false};
+    bool publicDemo{false};   // no automatically scheduled financial transaction
+    bool quiet{false};        // passwords go ONLY to the 0600 credentials file
+    // Hosted deployments: passwords come from the host's secret settings
+    // (TLX_DEMO_PASSWORD_ADMIN, _OPERATOR, _APPROVER1, _APPROVER2, _AUDITOR);
+    // no credentials file is written.
+    bool passwordsFromEnv{false};
+    std::map<std::string, std::string> envPasswords;
+};
+
+const std::vector<std::pair<std::string, std::string>> kDemoPasswordEnv = {
+    {"admin", "TLX_DEMO_PASSWORD_ADMIN"},         {"operator", "TLX_DEMO_PASSWORD_OPERATOR"},
+    {"approver1", "TLX_DEMO_PASSWORD_APPROVER1"}, {"approver2", "TLX_DEMO_PASSWORD_APPROVER2"},
+    {"auditor", "TLX_DEMO_PASSWORD_AUDITOR"},
+};
+
+int seedDemo(Platform& p, const SeedOptions& opt) {
+    if (ChainRepository(p.store()).count() > 0 && !opt.force) {
         std::cerr << "Data directory already contains a ledger. Use --force to add demo data anyway.\n";
+        return 1;
+    }
+    const std::string credPath = p.config().dataDir + "/demo-credentials.txt";
+    const bool fromEnv = opt.passwordsFromEnv;
+    if (!fromEnv && std::filesystem::exists(credPath)) {
+        // Checked BEFORE creating users: the file is never overwritten.
+        std::cerr << "Refusing to continue: " << credPath << " already exists (move it away first).\n";
         return 1;
     }
     struct DemoUser { const char* username; const char* name; std::set<Role> roles; };
@@ -67,18 +107,18 @@ int seedDemo(Platform& p, bool force) {
     std::map<std::string, std::string> passwords;
     std::map<std::string, User> users;
     for (const auto& du : demoUsers) {
-        const std::string pw = generatedPassword();
+        const std::string pw = fromEnv ? opt.envPasswords.at(du.username) : generatedPassword();
         users.emplace(du.username, p.auth().createUser(du.username, du.name, du.roles, pw));
         passwords[du.username] = pw;
     }
-    const std::string credPath = p.config().dataDir + "/demo-credentials.txt";
-    {
-        std::ofstream out(credPath, std::ios::trunc);
+    if (!fromEnv) {
+        std::ostringstream out;
         out << "# TrustLedger X demo credentials (generated " << p.clock().nowIso() << ")\n"
-            << "# Random per installation. Delete this file after noting the passwords.\n";
+            << "# Mode: " << (opt.publicDemo ? "public-demo (no scheduled payment)" : "standard") << "\n"
+            << "# Random per installation. Move these into a password manager, then delete this file.\n";
         for (const auto& du : demoUsers) out << du.username << "  " << passwords[du.username] << "\n";
+        securefs::writeNewPrivateFile(credPath, out.str());   // exclusive create, mode 0600
     }
-    ::chmod(credPath.c_str(), 0600);
 
     const std::string op = users.at("operator").id();
     auto open = [&](const char* name, Currency c = Currency::INR) {
@@ -138,16 +178,19 @@ int seedDemo(Platform& p, bool force) {
     const auto d = p.engine().openDispute(disputed->id(), op, "Customer reports duplicate charge for order #4471");
     p.engine().resolveDispute(d.id, op, true, "Merchant confirmed duplicate; reversed");
 
-    // Scheduled payment for tomorrow.
-    TransactionSpec sched;
-    sched.kind = "transfer";
-    sched.amount = Money::parse("5000", Currency::INR);
-    sched.sourceAccountId = payroll;
-    sched.destinationAccountId = bob;
-    sched.memo = "Scheduled salary advance";
-    sched.category = "payroll";
-    sched.scheduledForMs = p.clock().nowMillis() + kMillisPerDay;
-    p.engine().submit(sched, op);
+    // Scheduled payment for tomorrow. Omitted for --public-demo: the server's
+    // scheduler would execute it automatically ~24 h later, unattended.
+    if (!opt.publicDemo) {
+        TransactionSpec sched;
+        sched.kind = "transfer";
+        sched.amount = Money::parse("5000", Currency::INR);
+        sched.sourceAccountId = payroll;
+        sched.destinationAccountId = bob;
+        sched.memo = "Scheduled salary advance";
+        sched.category = "payroll";
+        sched.scheduledForMs = p.clock().nowMillis() + kMillisPerDay;
+        p.engine().submit(sched, op);
+    }
 
     p.witnesses().checkpointNow(p.clock().nowMillis());
 
@@ -175,8 +218,19 @@ int seedDemo(Platform& p, bool force) {
     std::cout << "Demo data created in " << p.config().dataDir << "\n"
               << "  accounts: " << AccountRepository(p.store()).count() << ", chain events: "
               << ChainRepository(p.store()).count() << ", verification: " << run.status << "\n"
-              << "  credentials written to " << credPath << " (mode 0600):\n";
-    for (const auto& du : demoUsers) std::cout << "    " << du.username << "  " << passwords[du.username] << "\n";
+              << "  mode: " << (opt.publicDemo ? "public-demo (no scheduled payment)" : "standard (includes a payment scheduled for +24 h)")
+              << "\n";
+    if (fromEnv) {
+        std::cout << "  passwords taken from TLX_DEMO_PASSWORD_* (not printed, no credentials file)\n";
+        return 0;
+    }
+    std::cout << "  credentials written to " << credPath << " (mode 0600)";
+    if (opt.quiet) {
+        std::cout << "; passwords not printed (--quiet)\n";
+    } else {
+        std::cout << ":\n";
+        for (const auto& du : demoUsers) std::cout << "    " << du.username << "  " << passwords[du.username] << "\n";
+    }
     return 0;
 }
 
@@ -197,10 +251,59 @@ int main(int argc, char** argv) {
     try {
         PlatformConfig cfg = PlatformConfig::fromEnvironment();
         cfg.startScheduler = false;
+        const std::string& cmd = args[0];
+        SeedOptions seed;
+        if (cmd == "seed-demo") {
+            for (std::size_t i = 1; i < args.size(); ++i) {
+                if (args[i] == "--force") seed.force = true;
+                else if (args[i] == "--public-demo") seed.publicDemo = true;
+                else if (args[i] == "--quiet") seed.quiet = true;
+                else if (args[i] == "--passwords-from-env") seed.passwordsFromEnv = true;
+                else { usage(); return 64; }
+            }
+            if (seed.passwordsFromEnv) {
+                // Checked BEFORE the Platform creates anything.
+                if (!seed.publicDemo) {
+                    std::cerr << "--passwords-from-env needs --public-demo.\n";
+                    return 64;
+                }
+                std::string missing;
+                for (const auto& [user, var] : kDemoPasswordEnv) {
+                    const char* v = std::getenv(var.c_str());
+                    const std::string pw = v ? v : "";
+                    if (pw.size() < 12 || pw.size() > 256) missing += " " + var;
+                    else seed.envPasswords[user] = pw;
+                }
+                if (!missing.empty()) {
+                    std::cerr << "Each demo password must be set and 12-256 characters long:" << missing << "\n";
+                    return 1;
+                }
+            }
+            if (seed.publicDemo) {
+                // Checked BEFORE the Platform creates anything.
+                namespace fs = std::filesystem;
+                if (seed.force) {
+                    std::cerr << "--public-demo cannot be combined with --force.\n";
+                    return 64;
+                }
+                if (!fs::path(cfg.dataDir).is_absolute()) {
+                    std::cerr << "--public-demo needs an absolute TLX_DATA_DIR (got '" << cfg.dataDir << "').\n";
+                    return 1;
+                }
+                if (fs::exists(cfg.dataDir) && !(fs::is_directory(cfg.dataDir) && fs::is_empty(cfg.dataDir))) {
+                    std::cerr << "Refusing to reuse " << cfg.dataDir
+                              << ": --public-demo initialises a NEW, EMPTY data directory only.\n";
+                    return 1;
+                }
+                if (cfg.requireExistingKeys) {
+                    std::cerr << "Unset TLX_REQUIRE_EXISTING_KEYS for the one-time initialisation.\n";
+                    return 1;
+                }
+            }
+        }
         Platform p(cfg);
         std::lock_guard<std::mutex> lock(p.mutex());
-        const std::string& cmd = args[0];
-        if (cmd == "seed-demo") return seedDemo(p, args.size() > 1 && args[1] == "--force");
+        if (cmd == "seed-demo") return seedDemo(p, seed);
         if (cmd == "status") {
             const auto head = ChainRepository(p.store()).head();
             std::cout << "chain events: " << (head ? head->seq : 0) << "\nhead hash: " << (head ? head->hash : "-") << "\n";
@@ -210,7 +313,13 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (cmd == "verify") {
-            const auto run = p.integrity().run(args.size() > 1 ? args[1] : "full", "cli");
+            std::string strategy = "full";
+            bool record = true;
+            for (std::size_t i = 1; i < args.size(); ++i) {
+                if (args[i] == "--no-record") record = false;   // read-only: used on restored copies
+                else strategy = args[i];
+            }
+            const auto run = record ? p.integrity().run(strategy, "cli") : p.integrity().dryRun(strategy, "cli");
             std::cout << run.strategy << " verification " << run.id << ": " << run.status << " — " << run.eventsChecked
                       << " events, " << run.threadsUsed << " thread(s), " << run.durationMicros / 1000.0 << " ms, witness "
                       << run.witnessStatus << "\n";

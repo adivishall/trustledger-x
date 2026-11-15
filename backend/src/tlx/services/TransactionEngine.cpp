@@ -77,6 +77,11 @@ Value legsJson(const std::vector<Posting>& legs) {
 
 } // namespace
 
+bool TransactionEngine::isUnsuccessfulTerminal(TransactionState s) noexcept {
+    return s == TransactionState::Failed || s == TransactionState::Rejected || s == TransactionState::Expired ||
+           s == TransactionState::Cancelled;
+}
+
 TransactionEngine::TransactionEngine(Store& store, const Clock& clock, const TransactionFactory& factory,
                                      DomainEventBus& bus)
     : m_store(store),
@@ -145,6 +150,16 @@ void TransactionEngine::updatePolicy(const ApprovalPolicy& policy, const std::st
 // ===========================================================================
 // submit
 // ===========================================================================
+void TransactionEngine::rejectSystemManagedAccounts(const std::string& sourceAccountId,
+                                                    const std::string& destinationAccountId) {
+    for (const std::string* id : {&sourceAccountId, &destinationAccountId}) {
+        if (Account::isEnvelopeHoldId(*id)) {
+            throw ValidationException("Account '" + *id + "' holds funds reserved for an offline spending envelope and is "
+                                      "managed by the system; it cannot be used directly.");
+        }
+    }
+}
+
 TransactionEngine::SubmitResult TransactionEngine::submit(TransactionSpec spec, const std::string& actorId,
                                                           bool preAuthorized) {
     spec.createdBy = actorId;
@@ -301,6 +316,11 @@ std::unique_ptr<FinancialTransaction> TransactionEngine::executeLoaded(std::uniq
         if (!txn->originalTransactionId().empty()) {
             auto original = load(txn->originalTransactionId());
             txn->applyToOriginal(*original, now);    // virtual: refund vs reversal semantics
+            // A refund issued for an upheld dispute settles that dispute: the
+            // original leaves `disputed` only now that the money has moved.
+            if (txn->category() == "dispute" && original->state() == TransactionState::Disputed) {
+                original->transitionTo(TransactionState::Completed, now, "dispute settled by " + txnId);
+            }
             m_txns.update(*original);
             payload.set("originalStateAfter", Value(toString(original->state())));
             payload.set("originalRefundedMinor", Value(original->refundedAmount().minorUnits()));
@@ -493,27 +513,42 @@ Dispute TransactionEngine::resolveDispute(const std::string& disputeId, const st
                                           const std::string& resolution) {
     auto d = m_disputes.get(disputeId);
     if (!d) throw NotFoundException("Dispute not found.");
-    if (d->status != DisputeStatus::Open) throw StateTransitionException("Dispute is already resolved.");
+    // An upheld dispute is settled only when its compensating transaction has
+    // executed. If that transaction ended without moving money (rejected by
+    // approvers, expired, cancelled or failed), the dispute may be decided
+    // again: compensate anew, or close it with the original standing.
+    bool retry = false;
+    if (d->status == DisputeStatus::Upheld && !d->compensatingTransactionId.empty()) {
+        const auto comp = m_txns.find(d->compensatingTransactionId);
+        retry = comp && isUnsuccessfulTerminal(comp->state());
+    }
+    if (d->status != DisputeStatus::Open && !retry) {
+        throw StateTransitionException(d->status == DisputeStatus::Upheld
+                                           ? "Dispute is already upheld; its compensating transaction " +
+                                                 d->compensatingTransactionId + " is still in progress or completed."
+                                           : "Dispute is already resolved.");
+    }
     if (resolution.size() < 5) throw ValidationException("A resolution note is required.");
     auto original = load(d->transactionId);
 
     std::string compensationId;
-    bool closeAsCompleted = !upheld;   // rejected dispute: the original stands
+    const bool closeAsCompleted = !upheld;   // rejected dispute: the original stands
     if (upheld) {
         // Compensate with a NEW transaction. Full reversal when nothing was
-        // refunded yet; otherwise refund the remainder.
+        // refunded yet; otherwise refund the remainder. The original stays
+        // `disputed` until that transaction actually executes (it may need
+        // multi-party approval first); executeLoaded then closes it.
         TransactionSpec spec;
         spec.originalTransactionId = original->id();
         spec.memo = "Dispute " + d->id + " upheld: " + resolution;
         spec.category = "dispute";
-        spec.idempotencyKey = "dispute-" + d->id;
+        spec.idempotencyKey = "dispute-" + d->id + (retry ? "-retry-" + std::to_string(m_clock.nowMillis()) : "");
         if (original->refundedAmount().isZero()) {
             spec.kind = "reversal";
             spec.amount = original->amount();
         } else {
             spec.kind = "refund";
             spec.amount = original->amount() - original->refundedAmount();
-            closeAsCompleted = true;   // refund path: dispute closes, refund carries the money back
         }
         auto result = submit(spec, actorId);
         compensationId = result.txn->id();
@@ -555,6 +590,21 @@ TransactionEngine::TickReport TransactionEngine::runDue() {
     const std::int64_t now = m_clock.nowMillis();
     for (auto& txn : m_txns.dueScheduled(now)) {
         const std::string id = txn->id();
+        // A scheduled transaction that needed approval runs only while those
+        // approvals are still valid (same rule as a manual execute()): signed
+        // over the current version and digest and not expired. Otherwise it
+        // expires and nothing is posted.
+        if (txn->requiredApprovals() > 0 &&
+            validApprovalCount(*txn, m_approvals.forTransaction(id), now) < txn->requiredApprovals()) {
+            UnitOfWork uow(m_store, m_chain, m_bus, m_clock);
+            txn->transitionTo(TransactionState::Expired, now, "approvals expired before the scheduled execution time");
+            m_txns.update(*txn);
+            uow.record("txn.expired", id, "scheduler", "Approvals expired before the scheduled execution time",
+                       txnPayload(*txn));
+            uow.commit();
+            ++report.expired;
+            continue;
+        }
         // Scheduled -> Processing is allowed; executeLoaded performs it.
         auto done = executeLoaded(std::move(txn), "scheduler");
         if (done->state() == TransactionState::Completed) ++report.executed; else ++report.failed;
@@ -630,6 +680,9 @@ Account AccountService::open(const std::string& holderName, Currency currency, A
 Account AccountService::setStatus(const std::string& accountId, const std::string& action, const std::string& actorId) {
     auto acc = m_accounts.find(accountId);
     if (!acc) throw NotFoundException("Account not found.");
+    if (acc->isEnvelopeHold()) {
+        throw ValidationException("Envelope hold accounts are managed by the offline-sync service; release the envelope instead.");
+    }
     const std::int64_t version = acc->version();
     if (action == "freeze") acc->freeze();
     else if (action == "unfreeze") acc->unfreeze();
@@ -649,6 +702,7 @@ Account AccountService::setLimits(const std::string& accountId, std::optional<Mo
                                   const std::string& actorId) {
     auto acc = m_accounts.find(accountId);
     if (!acc) throw NotFoundException("Account not found.");
+    if (acc->isSystemManaged()) throw ValidationException("Limits cannot be set on system accounts.");
     const std::int64_t version = acc->version();
     acc->setLimits(perTxn, daily);
     UnitOfWork uow(m_store, m_chain, m_bus, m_clock);
@@ -662,8 +716,10 @@ Account AccountService::setLimits(const std::string& accountId, std::optional<Mo
     return *m_accounts.find(accountId);
 }
 
-PagedResult<Account> AccountService::list(PageRequest page, const std::string& kind) const {
-    return m_accounts.list(page, kind);
+PagedResult<Account> AccountService::list(PageRequest page, const std::string& kind, const std::string& status,
+                                          const std::string& search) const {
+    if (search.size() > 100) throw ValidationException("Search text is too long.");
+    return m_accounts.list(page, kind, status, search);
 }
 
 AccountDetail AccountService::detail(const std::string& accountId, PageRequest linesPage) const {

@@ -4,6 +4,7 @@
 #include "services/EncryptionManager.h"
 #include "tlx/core/Clock.h"
 #include "tlx/core/Errors.h"
+#include "tlx/core/SecureFiles.h"
 #include "tlx/crypto/Crypto.h"
 #include "tlx/domain/TransactionFactory.h"
 #include "tlx/services/Analytics.h"
@@ -38,26 +39,54 @@ std::string envOr(const char* name, const std::string& fallback) {
     return v && *v ? std::string(v) : fallback;
 }
 
-// Loads a 32-byte hex secret from `path`, generating it on first run with
-// mode 0600. Secrets are NEVER compiled into the program.
-std::string loadOrCreateSecretHex(const std::string& path) {
+constexpr const char* kFailClosed = " (TLX_REQUIRE_EXISTING_KEYS=1 forbids generating a replacement)";
+
+// Loads a 32-byte hex secret from `path`, generating it on first run (mode
+// 0600, exclusive create: never overwrites). Secrets are NEVER compiled in.
+std::string loadOrCreateSecretHex(const std::string& path, bool allowCreate) {
     if (fs::exists(path)) {
-        std::ifstream in(path);
-        std::string hex;
-        std::getline(in, hex);
-        while (!hex.empty() && (hex.back() == '\n' || hex.back() == '\r' || hex.back() == ' ')) hex.pop_back();
-        if (hex.size() != 64) throw CryptographicException("Key file " + path + " is malformed.");
+        const std::string hex = securefs::readFirstLine(path);
+        if (!securefs::isHex64(hex)) throw CryptographicException("Key file " + path + " is malformed (expected 64 hex characters).");
         return hex;
     }
-    fs::create_directories(fs::path(path).parent_path());
+    if (!allowCreate) throw StorageException("Required key file missing: " + path + kFailClosed + ".");
+    securefs::createPrivateDirectories(fs::path(path).parent_path());
     const std::string hex = randomHex(32);
-    {
-        std::ofstream out(path, std::ios::trunc);
-        out << hex << "\n";
-        if (!out) throw CryptographicException("Unable to create key file " + path);
-    }
-    ::chmod(path.c_str(), 0600);
+    securefs::writeNewPrivateFile(path, hex + "\n");
     return hex;
+}
+
+// Fail-closed pre-flight: runs BEFORE anything is created, so a restored or
+// damaged data directory is reported instead of being "repaired" with new keys.
+void verifyRequiredFiles(const PlatformConfig& c) {
+    std::vector<std::string> problems;
+    const fs::path data(c.dataDir);
+    if (!fs::is_directory(data)) {
+        throw StorageException("Data directory " + c.dataDir + " does not exist" + kFailClosed + ".");
+    }
+    if (!fs::is_regular_file(data / "trustledger.sqlite")) problems.push_back("trustledger.sqlite (ledger database)");
+    const auto checkHexKey = [&](const fs::path& p, const std::string& label) {
+        if (!fs::is_regular_file(p)) {
+            problems.push_back(label + " missing");
+        } else if (!securefs::isHex64(securefs::readFirstLine(p))) {
+            problems.push_back(label + " malformed");
+        }
+    };
+    if (envOr("TLX_PII_KEY", "").empty()) checkHexKey(data / "keys" / "pii.key", "keys/pii.key");
+    checkHexKey(data / "keys" / "org.key", "keys/org.key");
+    checkHexKey(data / "keys" / "backup.key", "keys/backup.key");
+    std::vector<std::string> witnessDirs = c.witnessDirs;
+    if (witnessDirs.empty()) witnessDirs.push_back(c.dataDir + "/witnesses/witness-1");
+    for (std::size_t i = 0; i < witnessDirs.size(); ++i) {
+        checkHexKey(fs::path(witnessDirs[i]) / "witness.key", "witness-" + std::to_string(i + 1) + " witness.key");
+    }
+    if (!problems.empty()) {
+        std::string msg = "Required state missing or malformed in " + c.dataDir + ":";
+        for (const auto& p : problems) msg += "\n  - " + p;
+        msg += "\nTLX_REQUIRE_EXISTING_KEYS=1: nothing was created or overwritten. Restore the complete data "
+               "directory (keys/, witnesses/, devices/ and the database together).";
+        throw StorageException(msg);
+    }
 }
 
 } // namespace
@@ -75,24 +104,35 @@ PlatformConfig PlatformConfig::fromEnvironment() {
     c.orgName = envOr("TLX_ORG_NAME", c.orgName);
     c.threads = static_cast<std::size_t>(std::stoul(envOr("TLX_THREADS", "0")));
     c.allowDeviceAttackSimulation = envOr("TLX_ALLOW_DEVICE_ATTACK_SIMULATION", "") == "1";
+    c.requireExistingKeys = envOr("TLX_REQUIRE_EXISTING_KEYS", "") == "1";
     return c;
 }
 
 Platform::Platform(PlatformConfig config) : m_config(std::move(config)) {
     m_clock = m_config.clock ? m_config.clock : std::make_shared<SystemClock>();
-    fs::create_directories(m_config.dataDir);
+    const bool allowCreate = !m_config.requireExistingKeys;
+    if (allowCreate) {
+        securefs::createPrivateDirectories(m_config.dataDir);   // new directories are 0700
+    } else {
+        verifyRequiredFiles(m_config);
+    }
     const std::string keys = m_config.dataDir + "/keys";
 
     const std::string piiHex = envOr("TLX_PII_KEY", "");
+    if (!piiHex.empty() && !m_config.sandbox && !securefs::isHex64(piiHex)) {
+        throw CryptographicException("TLX_PII_KEY is malformed (expected 64 hex characters).");
+    }
     m_pii = std::make_unique<tetl::EncryptionManager>(
-        !piiHex.empty() && !m_config.sandbox ? piiHex : loadOrCreateSecretHex(keys + "/pii.key"));
+        !piiHex.empty() && !m_config.sandbox ? piiHex : loadOrCreateSecretHex(keys + "/pii.key", allowCreate));
     const std::string orgKeyPath = keys + "/org.key";
     if (fs::exists(orgKeyPath)) {
         m_orgKey = std::make_unique<crypto::Ed25519KeyPair>(crypto::Ed25519KeyPair::loadFromFile(orgKeyPath));
+    } else if (!allowCreate) {
+        throw StorageException("Required key file missing: " + orgKeyPath + kFailClosed + ".");
     } else {
-        fs::create_directories(keys);
+        securefs::createPrivateDirectories(keys);
         m_orgKey = std::make_unique<crypto::Ed25519KeyPair>(crypto::Ed25519KeyPair::generate());
-        m_orgKey->saveToFile(orgKeyPath);
+        m_orgKey->saveToFile(orgKeyPath);   // exclusive create, 0600
     }
 
     m_store = std::make_unique<Store>(m_config.dataDir + "/trustledger.sqlite", *m_pii);
@@ -102,7 +142,8 @@ Platform::Platform(PlatformConfig config) : m_config(std::move(config)) {
     if (m_config.witnessDirs.empty()) m_config.witnessDirs.push_back(m_config.dataDir + "/witnesses/witness-1");
     std::vector<std::unique_ptr<CheckpointWitness>> ws;
     for (std::size_t i = 0; i < m_config.witnessDirs.size(); ++i) {
-        ws.push_back(std::make_unique<DirectoryWitness>("witness-" + std::to_string(i + 1), m_config.witnessDirs[i]));
+        ws.push_back(std::make_unique<DirectoryWitness>("witness-" + std::to_string(i + 1), m_config.witnessDirs[i],
+                                                        allowCreate));
     }
     m_witnesses = std::make_unique<WitnessCoordinator>(*m_store, std::move(ws), m_config.witnessQuorum);
 
@@ -116,9 +157,10 @@ Platform::Platform(PlatformConfig config) : m_config(std::move(config)) {
     m_analytics = std::make_unique<AnalyticsService>(*m_store, *m_factory, *m_clock);
     m_metrics = std::make_unique<LiveMetrics>();
     m_sync = std::make_unique<SyncService>(*m_store, *m_clock, *m_engine, *m_accounts, m_bus, *m_orgKey,
-                                           m_config.dataDir + "/devices");
+                                           m_config.dataDir + "/devices", m_config.requireExistingKeys);
     m_forensics = std::make_unique<ForensicLab>(*this, m_config.dataDir + "/sandbox");
-    m_backups = std::make_unique<BackupService>(*this, m_config.dataDir + "/backups", keys + "/backup.key");
+    m_backups = std::make_unique<BackupService>(*this, m_config.dataDir + "/backups", keys + "/backup.key", allowCreate);
+    if (m_config.requireExistingKeys) verifyRecordedState();
 
     // System accounts exist from the start so balances always sum to zero.
     for (Currency c : supportedCurrencies()) AccountRepository(*m_store).ensureExternal(c, m_clock->nowMillis());
@@ -129,6 +171,34 @@ Platform::Platform(PlatformConfig config) : m_config(std::move(config)) {
 
     wireObservers();
     if (m_config.startScheduler) m_scheduler = std::thread([this] { schedulerLoop(); });
+}
+
+// Fail-closed, part 2 (needs the opened database): state the ledger itself
+// says must exist — the checkpoint log of every witness that has cosigned,
+// and the key + log of every registered device.
+void Platform::verifyRecordedState() {
+    std::vector<std::string> problems;
+    for (std::size_t i = 0; i < m_config.witnessDirs.size(); ++i) {
+        const std::string id = "witness-" + std::to_string(i + 1);
+        auto st = m_store->db().statement("SELECT COUNT(*) FROM tlx_checkpoints WHERE witness_id = ?1");
+        st.bind(1, id);
+        const std::int64_t n = st.stepRow() ? st.columnInt(0) : 0;
+        if (n > 0 && !fs::is_regular_file(fs::path(m_config.witnessDirs[i]) / "witness-log.jsonl")) {
+            problems.push_back(id + ": the ledger records " + std::to_string(n) +
+                               " checkpoint(s) but witness-log.jsonl is missing");
+        }
+    }
+    const fs::path devices = fs::path(m_config.dataDir) / "devices";
+    for (const auto& d : m_sync->devices()) {
+        if (!fs::is_regular_file(devices / (d.id + ".key"))) problems.push_back("device " + d.id + ": key missing");
+        if (!fs::is_regular_file(devices / (d.id + ".sqlite"))) problems.push_back("device " + d.id + ": log database missing");
+    }
+    if (!problems.empty()) {
+        std::string msg = "Recorded state missing in " + m_config.dataDir + ":";
+        for (const auto& p : problems) msg += "\n  - " + p;
+        msg += "\nTLX_REQUIRE_EXISTING_KEYS=1: refusing to start on an incomplete data directory.";
+        throw IntegrityException(msg);
+    }
 }
 
 Platform::~Platform() {
@@ -148,7 +218,18 @@ void Platform::wireObservers() {
         a.atMs = e.atMs;
         a.actor = e.actor;
         a.category = e.type.substr(0, e.type.find('.'));
-        a.message = e.summary;
+        // Submission and completion of a transaction carry the same description;
+        // name the step so the trail does not show two identical lines.
+        if (e.type == "txn.submitted") {
+            const std::string state = e.data.getOptionalString("state");
+            a.message = (state == "pending_approval" ? "Submitted for approval: "
+                         : state == "scheduled"      ? "Scheduled: "
+                                                     : "Submitted: ") + e.summary;
+        } else if (e.type == "txn.completed") {
+            a.message = "Completed: " + e.summary;
+        } else {
+            a.message = e.summary;
+        }
         a.subjectId = e.subjectId;
         a.chainSeq = e.chainSeq;
         AuditLogRepository(*m_store).add(a);
@@ -157,12 +238,15 @@ void Platform::wireObservers() {
     m_subscriptions.push_back(m_bus.subscribe("notifications", [this](const DomainEvent& e) {
         std::string role;
         std::string message;
+        std::string actionableWhile;
         if (e.type == "txn.submitted" && e.data.getOptionalString("state") == "pending_approval") {
             role = "approver";
             message = e.summary + " needs " + std::to_string(e.data.find("requiredApprovals")->asInt()) + " approval(s).";
+            actionableWhile = "pending_approval";
         } else if (e.type == "txn.approved") {
             role = "operator";
             message = "Approved and ready to execute: " + e.subjectId;
+            actionableWhile = "approved";
         } else if (e.type == "txn.failed") {
             role = "operator";
             message = e.summary + " (" + e.subjectId + ")";
@@ -177,6 +261,7 @@ void Platform::wireObservers() {
         n.message = message;
         n.subjectId = e.subjectId;
         n.createdAtMs = e.atMs;
+        n.actionableWhile = actionableWhile;
         DocumentRepository<Notification>(*m_store).put(n, e.atMs);
     }));
     // 3. Analytics: lock-free live counters.

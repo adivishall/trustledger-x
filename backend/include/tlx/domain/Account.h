@@ -55,6 +55,14 @@ public:
     const std::optional<Money>& dailyDebitLimit() const noexcept { return m_dailyDebitLimit; }
 
     bool allowsNegativeBalance() const noexcept { return m_kind == AccountKind::External; }
+    // Envelope hold accounts (HLD-<device>-<currency>) are internal accounts
+    // owned by the offline-sync service: only envelope funding, envelope
+    // spends and envelope release may move money in or out of them.
+    static bool isEnvelopeHoldId(const std::string& id) noexcept { return id.rfind("HLD-", 0) == 0; }
+    bool isEnvelopeHold() const noexcept { return m_kind == AccountKind::Internal && isEnvelopeHoldId(m_id); }
+    // External (EXT-*) and envelope-hold accounts: no direct postings, no
+    // status or limit changes by users.
+    bool isSystemManaged() const noexcept { return m_kind == AccountKind::External || isEnvelopeHold(); }
     bool isActive() const noexcept { return m_status == AccountStatus::Active; }
 
     // Validated state changes.

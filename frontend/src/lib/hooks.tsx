@@ -100,7 +100,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([])
   const push = useCallback((tone: Toast['tone'], message: string) => {
     const id = Date.now() + Math.random()
-    setToasts(t => [...t, { id, tone, message }])
+    setToasts(t => [...t, { id, tone, message }].slice(-3))   // at most three on screen
     setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), tone === 'error' ? 7000 : 4000)
   }, [])
   return (
@@ -109,9 +109,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       <div aria-live="polite" className="fixed bottom-4 right-4 z-[60] flex w-[min(420px,calc(100vw-2rem))] flex-col gap-2">
         {toasts.map(t => (
           <div key={t.id} role={t.tone === 'error' ? 'alert' : 'status'}
-            className={`rounded-lg border px-4 py-3 text-sm shadow-lg ${t.tone === 'error' ? 'border-rose-200 bg-rose-50 text-rose-900'
+            className={`flex items-start gap-3 rounded-lg border px-4 py-3 text-sm shadow-lg ${t.tone === 'error' ? 'border-rose-200 bg-rose-50 text-rose-900'
               : t.tone === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-slate-200 bg-white text-slate-800'}`}>
-            {t.message}
+            <span className="min-w-0 flex-1 break-words">{t.message}</span>
+            <button type="button" aria-label="Dismiss notification" className="-mr-1 rounded px-1 leading-none opacity-60 hover:opacity-100"
+              onClick={() => setToasts(all => all.filter(x => x.id !== t.id))}>×</button>
           </div>
         ))}
       </div>

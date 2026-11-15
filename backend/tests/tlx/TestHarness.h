@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -34,6 +35,26 @@ struct Registry {
     }
 };
 
+// Child-process entry points: `tlx-tests --child <name> [args]` runs one of
+// these instead of the test suite (used for signal tests that must not
+// disturb the test runner itself).
+struct ChildModes {
+    static std::map<std::string, std::function<int(int, char**)>>& modes() {
+        static std::map<std::string, std::function<int(int, char**)>> m;
+        return m;
+    }
+    static bool add(const char* name, std::function<int(int, char**)> fn) {
+        modes()[name] = std::move(fn);
+        return true;
+    }
+};
+
+// Absolute path of the running tlx-tests binary (set by main).
+inline std::string& selfPath() {
+    static std::string p;
+    return p;
+}
+
 struct Counters {
     static int& passed() { static int p = 0; return p; }
     static int& failed() { static int f = 0; return f; }
@@ -50,6 +71,11 @@ inline std::filesystem::path tempDir(const std::string& tag) {
 }
 
 } // namespace tlxtest
+
+#define TLX_CHILD_MODE(name)                                                         \
+    static int name(int, char**);                                                    \
+    static const bool name##_child_registered = ::tlxtest::ChildModes::add(#name, name); \
+    static int name(int argc, char** argv)
 
 #define TLX_TEST(name)                                                               \
     static void name();                                                              \

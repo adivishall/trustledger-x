@@ -61,6 +61,11 @@ function Overview() {
 
 function ConflictList({ state, onChange }: { state: AsyncState<{ items: Conflict[] }>; onChange: () => void }) {
   const [active, setActive] = useState<Conflict | null>(null)
+  const { can } = useSession()
+  const { busy, run } = useAction()
+  // Deciding conflicts and reinstating a suspended device need resolve_conflicts
+  // (approver, admin); operators who run the devices can only see them.
+  const decides = can('resolve_conflicts')
   if (!state.data) return state.error ? null : <Card><Skeleton /></Card>
   if (!state.data.items.length) return <Card><EmptyState title="No conflicts">Conflicting offline histories will appear here for an explicit decision.</EmptyState></Card>
   return (
@@ -73,7 +78,15 @@ function ConflictList({ state, onChange }: { state: AsyncState<{ items: Conflict
               <Td><Badge tone="danger">{titleCase(c.type)}</Badge></Td>
               <Td className="max-w-xl text-sm">{c.description}{c.resolution && <p className="mt-1 text-xs text-slate-500">Resolution: {c.resolution}</p>}</Td>
               <Td><StatusPill value={c.status} /></Td>
-              <Td>{c.status === 'open' && <Button size="sm" onClick={() => setActive(c)}>Resolve</Button>}</Td>
+              <Td className="whitespace-nowrap">
+                {c.status === 'open' && (decides
+                  ? <Button size="sm" onClick={() => setActive(c)}>Resolve</Button>
+                  : <span className="text-xs text-slate-500">Awaiting an approver</span>)}
+                {c.status === 'resolved' && c.type === 'equivocation' && decides && c.deviceIds.map(dev => (
+                  <Button key={dev} size="sm" busy={busy}
+                    onClick={() => void run(() => tlx.reinstate(dev), r => `Device ${r.id} reinstated (offline). It can sync again.`).then(r => { if (r) onChange() })}>
+                    Reinstate {dev}</Button>))}
+              </Td>
             </tr>))}</tbody></Table>
       </Card>
       {active && <ResolveConflict conflict={active} onClose={() => setActive(null)} onDone={() => { setActive(null); onChange() }} />}
@@ -114,7 +127,24 @@ function ResolveConflict({ conflict, onClose, onDone }: { conflict: Conflict; on
   )
 }
 
+// Device pages need manage_devices (operators, admins). Approvers reach this
+// centre only for conflicts, so explain instead of letting the request fail.
 function DeviceView({ id }: { id: string }) {
+  const { can } = useSession()
+  if (!can('manage_devices')) {
+    return (
+      <Card>
+        <EmptyState icon={<RadioTower className="h-5 w-5" />} title="Device details are for operators and admins">
+          Your role decides synchronization conflicts and can reinstate a suspended device from the{' '}
+          <a className="font-medium text-teal-800 hover:underline" href="#/sync">Conflicts tab</a>.
+        </EmptyState>
+      </Card>
+    )
+  }
+  return <DeviceDetail id={id} />
+}
+
+function DeviceDetail({ id }: { id: string }) {
   const d = useAsync(() => tlx.device(id), [id])
   const accounts = useAsync(() => tlx.accounts(1, 'customer'), [])
   const [tab, setTab] = useState<'local' | 'server' | 'sessions'>('local')
@@ -125,6 +155,7 @@ function DeviceView({ id }: { id: string }) {
   const { can } = useSession()
   const health = useAsync(() => tlx.health(), [])
   const canForge = can('run_forensics') && !!health.data?.deviceAttackSimulation
+  const decides = can('resolve_conflicts')
   const { busy, run } = useAction()
   if (!d.data) return d.error ? <ErrorBanner message={d.error} onRetry={d.reload} /> : <Card><Skeleton rows={8} /></Card>
   const dev = d.data
@@ -138,13 +169,13 @@ function DeviceView({ id }: { id: string }) {
       <PageHeader title={dev.name} description={`${dev.id} · registered ${formatDate(dev.registeredAtMs)} · last synced ${dev.lastSyncAtMs ? relativeTime(dev.lastSyncAtMs) : 'never'}`}
         actions={<>
           {dev.status === 'suspended'
-            ? <Button busy={busy} onClick={() => void run(() => tlx.reinstate(dev.id), 'Device reinstated (offline).').then(d.reload)}>Reinstate</Button>
+            ? (decides && <Button busy={busy} onClick={() => void run(() => tlx.reinstate(dev.id), 'Device reinstated (offline).').then(d.reload)}>Reinstate</Button>)
             : <Button icon={dev.status === 'online' ? <CloudOff className="h-4 w-4" /> : <Wifi className="h-4 w-4" />} busy={busy}
               onClick={() => void run(() => tlx.setOnline(dev.id, dev.status !== 'online'), r => `Device is now ${r.status}.`).then(d.reload)}>
               {dev.status === 'online' ? 'Disconnect' : 'Reconnect'}</Button>}
           {canForge && <Button variant="ghost" onClick={() => setForge(true)}>Simulate cloned device…</Button>}
         </>} />
-      {dev.status === 'suspended' && <div className="mb-5"><Notice tone="danger">Suspended: this device signed two different events with the same sequence number. See the conflicts tab in the Sync center.</Notice></div>}
+      {dev.status === 'suspended' && <div className="mb-5"><Notice tone="danger">Suspended: this device signed two different events with the same sequence number. An approver or admin decides the conflict and reinstates the device (Sync center → Conflicts).</Notice></div>}
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
         <Card title="Device state">

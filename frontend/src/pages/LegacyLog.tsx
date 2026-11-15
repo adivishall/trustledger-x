@@ -7,6 +7,7 @@ import {
   createTransaction, errorMessage, formatMoney, getAlerts, getIntegrityStatus, getSummary, getTransactions, lastVerification,
   verifyIntegrity, type IntegrityReport, type Summary, type TamperingAlert, type TransactionPage,
 } from '../api.ts'
+import { tlx } from '../lib/client.ts'
 import { Button, Card, ErrorBanner, Field, Input, Notice, PageHeader, Pager, Select, StatusPill, Table, Td, Th } from '../components/ui.tsx'
 
 export default function LegacyLog() {
@@ -20,6 +21,13 @@ export default function LegacyLog() {
 
   const load = useCallback(async (p = 1) => {
     setError('')
+    // Ask the platform first: when the v1 logger is not running, its endpoints
+    // would only answer 503, so do not call them at all.
+    const health = await tlx.health().catch(() => null)
+    if (health && health.legacyLogger === false) {
+      setError('Legacy TETL logger is not configured.')
+      return
+    }
     const results = await Promise.allSettled([
       getTransactions(p).then(setPage), getSummary().then(setSummary),
       getIntegrityStatus().then(d => setReport(d.report)), getAlerts().then(d => setAlerts(d.alerts)),
@@ -48,6 +56,29 @@ export default function LegacyLog() {
     } finally {
       setBusy(false)
     }
+  }
+
+  // In the persistent local setup the original logger is deliberately not
+  // configured (it needs its own key file). Explain that instead of showing an
+  // error above controls that cannot work.
+  if (/not configured/i.test(error)) {
+    return (
+      <>
+        <PageHeader title="TETL logger (v1)" description="The original Tamper-Evident Transaction Logger, kept for backward compatibility on /api." />
+        <Card>
+          <div className="flex items-start gap-3 text-sm text-slate-700">
+            <BookLock className="mt-0.5 h-5 w-5 shrink-0 text-slate-400" aria-hidden />
+            <div className="space-y-2">
+              <p className="font-medium text-slate-900">The original TETL logger is not enabled on this server.</p>
+              <p>TrustLedger X (everything else in this application) does not depend on it. The v1 logger keeps its own single-account
+                hash chain and needs its own encryption key, so the local start script leaves it switched off.</p>
+              <p className="text-slate-500">To explore it, run a separate development instance with <code className="rounded bg-slate-100 px-1">TETL_ENCRYPTION_KEY_FILE</code> set
+                (see the README, “Running”). Its regression suite runs with <code className="rounded bg-slate-100 px-1">./backend/build/tetl-tests</code>.</p>
+            </div>
+          </div>
+        </Card>
+      </>
+    )
   }
 
   return (

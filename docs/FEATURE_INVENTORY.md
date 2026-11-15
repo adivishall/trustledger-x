@@ -11,11 +11,11 @@ Only features that are implemented and exercised by tests or the running UI are 
 | Full reversals (once, not after partial refund) | `ReversalTransaction` | Transaction → Reverse |
 | Double-entry journal, External accounts, zero-sum per currency | `PostingEngine`, `JournalRepository` | Transaction → Journal tab; Integrity → Reconciliation |
 | Lifecycle state machine (13 states) | `TransactionStateMachine` | Transaction detail "allowed next states" |
-| Scheduled transactions | `scheduledForMs` + scheduler thread | New transaction → Schedule |
+| Scheduled transactions (approvals re-checked at the due time; lapsed approvals → expired, nothing posted) | `scheduledForMs` + scheduler thread (`TransactionEngine::runDue`) | New transaction → Schedule |
 | Per-transaction and daily limits | `checkLimits` | Account → Limits |
 | Freeze / unfreeze / close accounts | `Account::freeze` etc. | Account detail |
 | Idempotency keys (header or field) | `TransactionStore::findByIdempotencyKey` | Double-click submit creates one txn |
-| Disputes (uphold → reversal/refund, reject → original stands) | `openDispute`, `resolveDispute` | Transaction → Dispute |
+| Disputes (uphold → reversal/refund, reject → original stands). Settlement shown from the compensation's real state: *compensation pending* until it executes, *settled* after, *did not execute* (decide again) if it was rejected/expired/failed | `openDispute`, `resolveDispute`, `disputeJson` | Transaction → Dispute → Related |
 | Search, filters, pagination | `TransactionFilter`, `PagedResult` | Transactions filters |
 | CSV import (all-or-nothing / best-effort) | `BackupService::importCsv` | Audit trail → Bulk import |
 
@@ -68,7 +68,7 @@ Polymorphic hierarchy, factory, strategy, observer, repository, unit of work, co
 | Merge with signatures, continuity, duplicates, equivocation, conflicts | Sync now |
 | Signed finality receipts; lost-receipt and interrupted-sync recovery | Sync options |
 | Conflict resolution recorded in the chain (listed for operators and approvers; resolved by approvers or admins) | Sync center → Conflicts → Resolve (as approver or admin) |
-| Device suspension / reinstatement; cloned-device (equivocation) simulation — **disabled by default** because it writes to a live device log; enable only on a disposable demo instance with `TLX_ALLOW_DEVICE_ATTACK_SIMULATION=1` | `./build/tlx-tests equivocation`, or Device → Simulate cloned device on an opted-in demo instance |
+| Device suspension / reinstatement (approvers and admins reinstate from Sync center → Conflicts); cloned-device (equivocation) simulation — **disabled by default** because it writes to a live device log; enable only on a disposable demo instance with `TLX_ALLOW_DEVICE_ATTACK_SIMULATION=1` | `./build/tlx-tests equivocation`, or Device → Simulate cloned device on an opted-in demo instance |
 
 ## Evidence management
 | Feature | Demo |
@@ -81,7 +81,7 @@ Polymorphic hierarchy, factory, strategy, observer, repository, unit of work, co
 Daily volume and completion/failure charts, counts by type/state, failure reasons, approval delay statistics, most active accounts, six explainable risk-indicator rules (amount outlier, velocity, repeated payment, below-threshold pattern, rapid pass-through, failed-attempt burst), live observer counters. Demo: Analytics page.
 
 ## Frontend
-11 sections plus login (Overview, Transactions, Accounts, Authorization, Integrity, Investigations, Evidence, Sync center, Analytics, Audit trail, TETL logger v1); role-aware navigation; loading, empty and error states; toasts; keyboard-accessible dialogs; responsive layout; session in sessionStorage only.
+11 sections plus login (Overview, Transactions, Accounts, Authorization, Integrity, Investigations, Evidence, Sync center, Analytics, Audit trail, TETL logger v1 — listed only when the v1 logger runs); role-aware navigation and direct-URL guard sharing one permission table (`frontend/src/lib/access.ts`); loading, empty and error states; toasts; keyboard-accessible dialogs; responsive layout; session in sessionStorage only.
 
 ## Tooling
 `tlx` CLI (seed-demo, status, verify, checkpoint, forensic, evidence, backup, import, report, user add), `tlx-verify`, `tlx-bench`, legacy `tetl`, `scripts/dev-backend.sh`.

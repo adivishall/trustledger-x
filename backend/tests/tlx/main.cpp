@@ -5,6 +5,16 @@
 #include <exception>
 
 int main(int argc, char** argv) {
+    {
+        std::error_code ec;
+        const auto abs = std::filesystem::absolute(argv[0], ec);
+        tlxtest::selfPath() = ec ? std::string(argv[0]) : abs.string();
+    }
+    if (argc >= 3 && std::strcmp(argv[1], "--child") == 0) {
+        const auto it = tlxtest::ChildModes::modes().find(argv[2]);
+        if (it == tlxtest::ChildModes::modes().end()) return 70;
+        return it->second(argc - 3, argv + 3);
+    }
     const char* filter = argc > 1 ? argv[1] : nullptr;
     int testsRun = 0, testsFailed = 0;
     const auto start = std::chrono::steady_clock::now();

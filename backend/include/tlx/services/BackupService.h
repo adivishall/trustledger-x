@@ -12,6 +12,12 @@
 //                          "all_or_nothing" (validate every row first) or
 //                          "best_effort" (import good rows, report bad ones).
 //   * Audit report       — Markdown report written atomically to disk.
+//
+// SCOPE (important): an encrypted backup contains the main SQLite database
+// ONLY. It does not contain keys/ (including backup.key, without which it
+// cannot be decrypted), witnesses/, devices/ or sandbox/. A full recovery
+// copy of the whole data directory is made with scripts/backup-trustledger.sh
+// while the server is stopped (docs/BACKUP_AND_RESTORE.md).
 // ===========================================================================
 
 #include <cstdint>
@@ -57,7 +63,9 @@ struct ImportReport {
 
 class BackupService {
 public:
-    BackupService(Platform& platform, std::string backupDir, std::string backupKeyPath);
+    // allowCreateKey = false (TLX_REQUIRE_EXISTING_KEYS=1): a missing backup
+    // key is an error instead of being generated.
+    BackupService(Platform& platform, std::string backupDir, std::string backupKeyPath, bool allowCreateKey = true);
 
     BackupInfo createBackup();                       // caller holds the platform mutex
     BackupInfo verifyBackup(const std::string& path) const;   // throws CryptographicException

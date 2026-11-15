@@ -142,13 +142,16 @@ ApprovalDelayStats AnalyticsService::approvalDelays() const {
     return s;
 }
 
-std::vector<std::pair<std::string, std::int64_t>> AnalyticsService::topAccountsByVolume(std::size_t n) const {
+std::vector<AnalyticsService::AccountVolume> AnalyticsService::topAccountsByVolume(std::size_t n) const {
     auto st = m_store.db().statement(
-        "SELECT account_id, SUM(amount_minor) FROM tlx_journal WHERE account_id NOT LIKE 'EXT-%' "
-        "GROUP BY account_id ORDER BY SUM(amount_minor) DESC LIMIT ?1");
-    st.bind(1, static_cast<std::int64_t>(n));
-    std::vector<std::pair<std::string, std::int64_t>> out;
-    while (st.stepRow()) out.emplace_back(st.columnText(0), st.columnInt(1));
+        "SELECT account_id, currency, SUM(amount_minor) AS v FROM tlx_journal WHERE account_id NOT LIKE 'EXT-%' "
+        "GROUP BY account_id, currency ORDER BY currency, v DESC, account_id");
+    std::vector<AccountVolume> out;
+    std::map<std::string, std::size_t> perCurrency;
+    while (st.stepRow()) {
+        AccountVolume a{st.columnText(0), st.columnText(1), st.columnInt(2)};
+        if (perCurrency[a.currency]++ < n) out.push_back(std::move(a));
+    }
     return out;
 }
 
@@ -248,21 +251,28 @@ std::vector<AnomalyFlag> AnalyticsService::anomalies() const {
         }
     }
     // Rule 5: rapid pass-through — inflow followed by >=90% outflow within an hour.
-    for (const auto& [account, ins] : inflows) {
-        const auto it = outflows.find(account);
-        if (it == outflows.end()) continue;
-        for (const auto* in : ins) {
-            for (const auto* out : it->second) {
+    // Each outflow is flagged at most once (against the latest qualifying
+    // inflow before it), however many inflows preceded it.
+    for (const auto& [account, outs] : outflows) {
+        const auto it = inflows.find(account);
+        if (it == inflows.end()) continue;
+        for (const auto* out : outs) {
+            const FinancialTransaction* match = nullptr;
+            for (const auto* in : it->second) {
                 const std::int64_t dt = *out->executedAtMs() - *in->executedAtMs();
                 if (dt >= 0 && dt <= 60 * 60'000 && out->amount().currency() == in->amount().currency() &&
-                    out->amount().minorUnits() * 10 >= in->amount().minorUnits() * 9 && in->amount().minorUnits() >= 10'000'00) {
-                    flags.push_back({out->id(), account, "rapid_pass_through", "medium", 1.0,
-                                     "Received " + in->amount().format() + " and sent out " + out->amount().format() +
-                                         " within " + std::to_string(dt / 60'000) + " minutes.",
-                                     *out->executedAtMs()});
-                    break;
+                    out->amount().minorUnits() * 10 >= in->amount().minorUnits() * 9 && in->amount().minorUnits() >= 10'000'00 &&
+                    (!match || *in->executedAtMs() > *match->executedAtMs())) {
+                    match = in;
                 }
             }
+            if (!match) continue;
+            const std::int64_t dt = *out->executedAtMs() - *match->executedAtMs();
+            const std::string within = dt < 60'000 ? "less than a minute" : std::to_string(dt / 60'000) + " minute(s)";
+            flags.push_back({out->id(), account, "rapid_pass_through", "medium", 1.0,
+                             "Received " + match->amount().format() + " and sent out " + out->amount().format() +
+                                 " within " + within + ".",
+                             *out->executedAtMs()});
         }
     }
     // Rule 6: burst of failed attempts.
@@ -283,15 +293,32 @@ std::vector<AnomalyFlag> AnalyticsService::anomalies() const {
 Value AnalyticsService::overview() const {
     Value o = Value::object();
     AccountRepository accounts(m_store);
-    o.set("accounts", Value(accounts.count()));
-    Value balances = Value::object();
-    std::map<std::string, std::int64_t> totals;
+    o.set("accounts", Value(accounts.count()));   // all non-external accounts (kept for API compatibility)
+    // Customer money is reported separately from money reserved in offline
+    // spending envelopes (held in system HLD-* accounts) and from internal
+    // accounts, so the dashboard never presents system accounts as customers.
+    std::map<std::string, std::int64_t> customer, reserved, internal;
+    std::int64_t customerCount = 0;
     for (const Account& a : accounts.all()) {
-        if (a.kind() == AccountKind::External) continue;
-        totals[currencyCode(a.currency())] += a.balance().minorUnits();
+        const std::string cur = currencyCode(a.currency());
+        if (a.kind() == AccountKind::Customer) {
+            customer[cur] += a.balance().minorUnits();
+            ++customerCount;
+        } else if (a.isEnvelopeHold()) {
+            if (a.balance().minorUnits() != 0) reserved[cur] += a.balance().minorUnits();
+        } else if (a.kind() == AccountKind::Internal) {
+            internal[cur] += a.balance().minorUnits();
+        }
     }
-    for (const auto& [c, v] : totals) balances.set(c, Value(v));
-    o.set("aggregateBalanceMinor", std::move(balances));
+    auto toValue = [](const std::map<std::string, std::int64_t>& m) {
+        Value v = Value::object();
+        for (const auto& [c, x] : m) v.set(c, Value(x));
+        return v;
+    };
+    o.set("customerAccounts", Value(customerCount));
+    o.set("aggregateBalanceMinor", toValue(customer));        // customer accounts only
+    o.set("reservedInEnvelopesMinor", toValue(reserved));     // held for offline devices
+    o.set("internalBalanceMinor", toValue(internal));
     Value states = Value::object();
     std::int64_t total = 0;
     for (const auto& [s, n] : countByState()) {

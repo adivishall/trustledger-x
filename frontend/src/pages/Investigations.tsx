@@ -53,7 +53,7 @@ function IncidentList() {
           <Select aria-label="Scope" className="w-36" value={scope} onChange={e => setScope(e.target.value)}>
             <option value="">All scopes</option><option value="live">Live ledger</option><option value="sandbox">Sandbox</option>
           </Select>
-          <Select aria-label="Status" className="w-32" value={status} onChange={e => setStatus(e.target.value)}>
+          <Select aria-label="Status" className="w-40" value={status} onChange={e => setStatus(e.target.value)}>
             <option value="">Any status</option><option value="open">Open</option><option value="closed">Closed</option>
           </Select>
         </>}>

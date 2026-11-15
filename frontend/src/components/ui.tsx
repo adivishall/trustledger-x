@@ -2,7 +2,7 @@
 // screen: neutral surfaces, a single teal accent for primary actions, and
 // semantic colours reserved for status (emerald = verified/complete,
 // amber = waiting, rose = failed/violation, sky = informational).
-import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode,
+import { cloneElement, isValidElement, useEffect, useId, useRef, useState, type ReactElement, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode,
   type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
 import { Check, Copy, Loader2, X } from 'lucide-react'
 import { formatMinor, shortHash, titleCase } from '../lib/format.ts'
@@ -140,12 +140,27 @@ export function Stat({ label, value, hint, tone, icon }: { label: string; value:
 }
 
 // ------------------------------------------------------------------- Forms
+// A labelled form control. When the child is a single element (Input, Select,
+// Textarea, …) it receives a generated id, so the <label> is programmatically
+// associated, plus aria-describedby/aria-invalid for the hint or error text.
 export function Field({ label, hint, error, children, htmlFor }: { label: string; hint?: string; error?: string | null; children: ReactNode; htmlFor?: string }) {
+  const generated = useId()
+  const single = isValidElement(children) ? (children as ReactElement<Record<string, unknown>>) : null
+  const controlId = htmlFor ?? (single?.props.id as string | undefined) ?? (single ? generated : undefined)
+  const noteId = `${generated}-note`
+  const note = error ?? hint
+  const control = single && !htmlFor
+    ? cloneElement(single, {
+        id: controlId,
+        ...(note ? { 'aria-describedby': noteId } : {}),
+        ...(error ? { 'aria-invalid': true } : {}),
+      })
+    : children
   return (
     <div className="flex flex-col gap-1.5">
-      <label htmlFor={htmlFor} className="text-xs font-medium text-slate-700">{label}</label>
-      {children}
-      {error ? <p className="text-xs text-rose-700">{error}</p> : hint ? <p className="text-xs text-slate-500">{hint}</p> : null}
+      <label htmlFor={controlId} className="text-xs font-medium text-slate-700">{label}</label>
+      {control}
+      {error ? <p id={noteId} className="text-xs text-rose-700">{error}</p> : hint ? <p id={noteId} className="text-xs text-slate-500">{hint}</p> : null}
     </div>
   )
 }
@@ -257,13 +272,20 @@ export function Tabs<T extends string>({ value, onChange, items }: { value: T; o
 export function Modal({ open, onClose, title, children, footer, wide }:
   { open: boolean; onClose: () => void; title: string; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
+  // Callers usually pass an inline onClose; keep the latest one in a ref so the
+  // effect below runs only when the dialog opens or closes. (Depending on
+  // onClose re-ran it on every render and pulled focus back to the first field
+  // after each keystroke.)
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
   useEffect(() => {
     if (!open) return
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    const opener = document.activeElement as HTMLElement | null   // focus returns here when the dialog closes
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeRef.current() }
     document.addEventListener('keydown', onKey)
-    ref.current?.querySelector<HTMLElement>('input,select,textarea,button')?.focus()
-    return () => document.removeEventListener('keydown', onKey)
-  }, [open, onClose])
+    ref.current?.querySelector<HTMLElement>('input,select,textarea,button:not([aria-label="Close"])')?.focus()
+    return () => { document.removeEventListener('keydown', onKey); opener?.focus?.() }
+  }, [open])
   if (!open) return null
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/40 p-4 pt-[8vh]" onMouseDown={onClose}>
