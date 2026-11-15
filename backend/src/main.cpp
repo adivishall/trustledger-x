@@ -61,6 +61,8 @@ int main(int argc, char** argv) {
                      "  TLX_STATIC_DIR          serve the built dashboard from this directory (absolute path)\n"
                      "  TLX_HTTP_WORKERS, TLX_HTTP_MAX_QUEUE, TLX_HTTP_TIMEOUT_MS, TLX_SHUTDOWN_GRACE_MS  HTTP limits\n"
                      "  TETL_PORT               port (default 8080)\n"
+                     "  TLX_BIND_ADDRESS        IPv4 address to listen on (default 127.0.0.1; 0.0.0.0 only for a\n"
+                     "                          hosted container behind an HTTPS proxy)\n"
                      "  TETL_CORS_ORIGIN        allowed browser origin (default http://localhost:5173)\n"
                      "  TETL_ENCRYPTION_KEY[_FILE], TETL_DB_PATH, TETL_DATA_DIR  legacy TETL logger settings\n";
         return 0;
@@ -111,8 +113,12 @@ int main(int argc, char** argv) {
         }
         api.setLegacyLoggerEnabled(legacyRoutes != nullptr);
 
-        // Always loopback: the application is reachable from this machine only.
-        tetl::HttpServer server("127.0.0.1", port, cors, [&](const tetl::HttpRequest& req) -> tetl::HttpResponse {
+        // Loopback by default: the application is reachable from this machine
+        // only. A hosted deployment (Docker/Render) opts in to another address
+        // explicitly with TLX_BIND_ADDRESS and must sit behind an HTTPS proxy.
+        const std::string bindAddress = envOr("TLX_BIND_ADDRESS", "127.0.0.1");
+        const bool loopbackOnly = bindAddress == "127.0.0.1";
+        tetl::HttpServer server(bindAddress, port, cors, [&](const tetl::HttpRequest& req) -> tetl::HttpResponse {
             if (req.path.rfind("/api/v2/", 0) == 0 || req.path == "/api/v2") return api.handle(req);
             if (req.path.rfind("/api/", 0) == 0) {
                 if (legacyRoutes) return legacyRoutes->dispatch(req);
@@ -123,7 +129,11 @@ int main(int argc, char** argv) {
         }, httpOptions);
         server.listen();
 
-        std::cout << "TrustLedger X listening on http://127.0.0.1:" << port << "\n"
+        if (!loopbackOnly) {
+            std::cout << "WARNING: listening on " << bindAddress << " (TLX_BIND_ADDRESS), not loopback only.\n"
+                      << "         Expose it only behind an HTTPS proxy, and only with synthetic demo data.\n";
+        }
+        std::cout << "TrustLedger X listening on http://" << bindAddress << ":" << port << "\n"
                   << "  platform data : " << platform.config().dataDir << "\n"
                   << "  API routes    : " << api.routeCount() << " under /api/v2\n"
                   << "  legacy TETL   : " << (legacyRoutes ? "enabled on /api" : "disabled") << "\n"

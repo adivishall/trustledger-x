@@ -612,7 +612,8 @@ void HttpServer::handleConnection(int fd) {
     std::string head = "HTTP/1.1 " + std::to_string(res.status) + " " + statusText(res.status) + "\r\n" +
                        "Content-Type: " + stripCrLf(res.contentType) + "\r\n" +
                        "Access-Control-Allow-Origin: " + allowOrigin + "\r\n" +
-                       "X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n";
+                       "X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n"
+                       "X-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n";
     for (const auto& [name, value] : res.headers) head += stripCrLf(name) + ": " + stripCrLf(value) + "\r\n";
     head += "Content-Length: " + std::to_string(res.body.size()) + "\r\nConnection: close\r\n\r\n";
     if (sendAll(fd, head) && !res.body.empty()) sendAll(fd, res.body);

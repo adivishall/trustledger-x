@@ -175,6 +175,8 @@ Requirements:
 
 **On another laptop** (teammate kit, macOS / Ubuntu / Windows via WSL2): `bash scripts/setup-macos.sh` or `bash scripts/setup-linux.sh`, then `bash scripts/initialize-demo.sh` and `bash scripts/start-local.sh` — see [docs/TEAMMATE_SETUP.md](docs/TEAMMATE_SETUP.md). Each installation generates its own database, keys and passwords.
 
+**Online (optional):** a separate, fresh demo copy can be published over HTTPS on Render with the included `Dockerfile` and `render.yaml`. See [docs/DEPLOY_RENDER.md](docs/DEPLOY_RENDER.md). Vercel cannot run the C++ server.
+
 ```bash
 # macOS
 brew install cmake openssl@3 sqlite node
@@ -301,7 +303,7 @@ What the implementation provides (details and threat model: [docs/SECURITY_ARCHI
   * The default witness is co-located (see above).
   * There is no network witness service.
   * Witness "pinning" uses the key found in the witness directory.
-* **Not implemented:** TLS (the server binds to 127.0.0.1 only and is meant for use on this machine), multi-factor authentication, key rotation for organisation, PII and backup keys.
+* **Not implemented:** TLS (the server binds to 127.0.0.1 by default and is meant for use on this machine; the optional hosted container listens on 0.0.0.0 behind Render's HTTPS proxy), multi-factor authentication, key rotation for organisation, PII and backup keys.
 * **Login throttling** is per account name and global, not per client IP (on a loopback-only server every client is 127.0.0.1). A flood can delay logins (signed-in users keep working).
 * **Server-held keys:** approver signing keys are unsealed into server memory during a session.
 * **Devices are simulated** in-process, with their keys on the server. There is no real device client.
@@ -337,6 +339,7 @@ What the implementation provides (details and threat model: [docs/SECURITY_ARCHI
 | [docs/FEATURE_INVENTORY.md](docs/FEATURE_INVENTORY.md) | Features and how to demonstrate them |
 | [docs/PROJECT_HANDBOOK.md](docs/PROJECT_HANDBOOK.md) | **Everything in one place:** architecture, every feature, roles, database, OOP design, tests, performance, every known flaw, glossary, likely questions |
 | [docs/MAAM_DEMO_RUNBOOK.md](docs/MAAM_DEMO_RUNBOOK.md) | **Demo runbook:** 20 steps with page, role, action, expected result and what to explain |
+| [docs/DEPLOY_RENDER.md](docs/DEPLOY_RENDER.md) | Publish a separate fresh demo online (Docker + Render): steps, free-plan behaviour, security differences, how it was verified |
 | [docs/TEAMMATE_SETUP.md](docs/TEAMMATE_SETUP.md) | Build and run on another laptop (macOS, Ubuntu, Windows via WSL2) with freshly generated data |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Common setup and runtime problems |
 | [docs/PRESENTATION_WALKTHROUGH.md](docs/PRESENTATION_WALKTHROUGH.md) | 15–20 minute presentation: architecture, OOP design with source references, live demo order, test results, limitations |

@@ -2,9 +2,12 @@
 // tlx — TrustLedger X command-line tool.
 //
 //   tlx seed-demo [--force] [--quiet] create demo users, accounts, activity
-//   tlx seed-demo --public-demo [--quiet]
+//   tlx seed-demo --public-demo [--quiet] [--passwords-from-env]
 //                                    same synthetic data WITHOUT the scheduled
-//                                    payment; refuses a non-empty data dir
+//                                    payment; refuses a non-empty data dir.
+//                                    --passwords-from-env takes the five demo
+//                                    passwords from TLX_DEMO_PASSWORD_<USER>
+//                                    (hosted containers) and writes no file
 //   tlx status                       chain head, witnesses, reconciliation
 //   tlx verify [full|incremental] [--no-record]
 //                                    run (and record, unless --no-record) a verification
@@ -35,10 +38,12 @@
 #include "tlx/storage/Repositories.h"
 #include "tlx/storage/Store.h"
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <sstream>
 #include <sys/stat.h>
 
@@ -51,6 +56,9 @@ void usage() {
                  "  seed-demo [--force] [--quiet]     full synthetic demo (includes a payment scheduled for +24 h)\n"
                  "  seed-demo --public-demo [--quiet] same demo flows, NO scheduled payment; needs a new, empty,\n"
                  "                                    absolute TLX_DATA_DIR; --quiet keeps passwords off the terminal\n"
+                 "  seed-demo --public-demo --quiet --passwords-from-env\n"
+                 "                                    hosted container: passwords from TLX_DEMO_PASSWORD_ADMIN,\n"
+                 "                                    _OPERATOR, _APPROVER1, _APPROVER2, _AUDITOR; no credentials file\n"
                  "see the header of tools/tlx_cli.cpp or docs/DEMO_GUIDE.md\n";
 }
 
@@ -63,6 +71,17 @@ struct SeedOptions {
     bool force{false};
     bool publicDemo{false};   // no automatically scheduled financial transaction
     bool quiet{false};        // passwords go ONLY to the 0600 credentials file
+    // Hosted deployments: passwords come from the host's secret settings
+    // (TLX_DEMO_PASSWORD_ADMIN, _OPERATOR, _APPROVER1, _APPROVER2, _AUDITOR);
+    // no credentials file is written.
+    bool passwordsFromEnv{false};
+    std::map<std::string, std::string> envPasswords;
+};
+
+const std::vector<std::pair<std::string, std::string>> kDemoPasswordEnv = {
+    {"admin", "TLX_DEMO_PASSWORD_ADMIN"},         {"operator", "TLX_DEMO_PASSWORD_OPERATOR"},
+    {"approver1", "TLX_DEMO_PASSWORD_APPROVER1"}, {"approver2", "TLX_DEMO_PASSWORD_APPROVER2"},
+    {"auditor", "TLX_DEMO_PASSWORD_AUDITOR"},
 };
 
 int seedDemo(Platform& p, const SeedOptions& opt) {
@@ -71,7 +90,8 @@ int seedDemo(Platform& p, const SeedOptions& opt) {
         return 1;
     }
     const std::string credPath = p.config().dataDir + "/demo-credentials.txt";
-    if (std::filesystem::exists(credPath)) {
+    const bool fromEnv = opt.passwordsFromEnv;
+    if (!fromEnv && std::filesystem::exists(credPath)) {
         // Checked BEFORE creating users: the file is never overwritten.
         std::cerr << "Refusing to continue: " << credPath << " already exists (move it away first).\n";
         return 1;
@@ -87,11 +107,11 @@ int seedDemo(Platform& p, const SeedOptions& opt) {
     std::map<std::string, std::string> passwords;
     std::map<std::string, User> users;
     for (const auto& du : demoUsers) {
-        const std::string pw = generatedPassword();
+        const std::string pw = fromEnv ? opt.envPasswords.at(du.username) : generatedPassword();
         users.emplace(du.username, p.auth().createUser(du.username, du.name, du.roles, pw));
         passwords[du.username] = pw;
     }
-    {
+    if (!fromEnv) {
         std::ostringstream out;
         out << "# TrustLedger X demo credentials (generated " << p.clock().nowIso() << ")\n"
             << "# Mode: " << (opt.publicDemo ? "public-demo (no scheduled payment)" : "standard") << "\n"
@@ -199,7 +219,12 @@ int seedDemo(Platform& p, const SeedOptions& opt) {
               << "  accounts: " << AccountRepository(p.store()).count() << ", chain events: "
               << ChainRepository(p.store()).count() << ", verification: " << run.status << "\n"
               << "  mode: " << (opt.publicDemo ? "public-demo (no scheduled payment)" : "standard (includes a payment scheduled for +24 h)")
-              << "\n  credentials written to " << credPath << " (mode 0600)";
+              << "\n";
+    if (fromEnv) {
+        std::cout << "  passwords taken from TLX_DEMO_PASSWORD_* (not printed, no credentials file)\n";
+        return 0;
+    }
+    std::cout << "  credentials written to " << credPath << " (mode 0600)";
     if (opt.quiet) {
         std::cout << "; passwords not printed (--quiet)\n";
     } else {
@@ -233,7 +258,26 @@ int main(int argc, char** argv) {
                 if (args[i] == "--force") seed.force = true;
                 else if (args[i] == "--public-demo") seed.publicDemo = true;
                 else if (args[i] == "--quiet") seed.quiet = true;
+                else if (args[i] == "--passwords-from-env") seed.passwordsFromEnv = true;
                 else { usage(); return 64; }
+            }
+            if (seed.passwordsFromEnv) {
+                // Checked BEFORE the Platform creates anything.
+                if (!seed.publicDemo) {
+                    std::cerr << "--passwords-from-env needs --public-demo.\n";
+                    return 64;
+                }
+                std::string missing;
+                for (const auto& [user, var] : kDemoPasswordEnv) {
+                    const char* v = std::getenv(var.c_str());
+                    const std::string pw = v ? v : "";
+                    if (pw.size() < 12 || pw.size() > 256) missing += " " + var;
+                    else seed.envPasswords[user] = pw;
+                }
+                if (!missing.empty()) {
+                    std::cerr << "Each demo password must be set and 12-256 characters long:" << missing << "\n";
+                    return 1;
+                }
             }
             if (seed.publicDemo) {
                 // Checked BEFORE the Platform creates anything.
